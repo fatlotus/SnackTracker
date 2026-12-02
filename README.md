@@ -132,6 +132,15 @@ Cloud Firestore in Native mode includes an always-free tier (1 GiB storage, 50K 
    ```
    *(On Cloud Run, the runtime service account uses Application Default Credentials automatically; ensure it has `roles/datastore.user` if using a custom service account. For local testing against Firestore, set `GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json`.)*
 
+3. *(Optional, recommended for lowest Firestore read costs)* **Create the `(babyId, serverSeq)` composite index** (also defined in [`firestore.indexes.json`](firestore.indexes.json)) so incremental event pulls only read newly changed events instead of falling back to a per-baby scan:
+   ```bash
+   gcloud firestore indexes composite create \
+     --project="$PROJECT_ID" \
+     --collection-group=events \
+     --field-config=field-path=babyId,order=ascending \
+     --field-config=field-path=serverSeq,order=ascending
+   ```
+
 ---
 
 ### Option 2: PostgreSQL (Cloud Run, Fly.io, Render, Railway, or Docker)

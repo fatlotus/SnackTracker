@@ -37,7 +37,22 @@ import {
 export interface FirestoreStorageOptions {
   projectId?: string;
   databaseId?: string;
+  /** Optional pre-configured Firestore instance (used for testing). */
+  firestore?: Firestore;
 }
+
+const USER_CACHE_TTL_MS = 5 * 60_000;
+const USER_CACHE_MAX_SIZE = 1_000;
+const EVENTS_INDEX_RETRY_MS = 10 * 60_000;
+
+interface CachedUserEntry {
+  user: User;
+  expiresAtMs: number;
+}
+
+type FirestoreBabyDoc = Baby & {
+  lastEventSeq?: number;
+};
 
 interface FirestoreSyncMutationDoc {
   mutationId: string;
@@ -65,13 +80,58 @@ function normalizeMemberDoc(raw: BabyMember): BabyMember {
   };
 }
 
+function stripBabyInternalFields(raw: FirestoreBabyDoc): Baby {
+  const { lastEventSeq: _lastEventSeq, ...baby } = raw;
+  return baby;
+}
+
+function isMissingIndexError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const code = (err as { code?: unknown }).code;
+  const message =
+    typeof (err as { message?: unknown }).message === 'string'
+      ? (err as { message: string }).message
+      : '';
+  return (
+    code === 9 ||
+    code === 'failed-precondition' ||
+    code === 'FAILED_PRECONDITION' ||
+    /requires an index/i.test(message)
+  );
+}
+
 export class FirestoreStorageAdapter implements StorageAdapter {
   readonly kind = 'firestore' as const;
   private db: Firestore | null = null;
   private readonly options: FirestoreStorageOptions;
+  private readonly userCache = new Map<string, CachedUserEntry>();
+  private eventsSeqIndexUnavailableUntilMs = 0;
 
   constructor(options: FirestoreStorageOptions = {}) {
     this.options = options;
+  }
+
+  private getCachedUser(id: string): User | null {
+    const entry = this.userCache.get(id);
+    if (!entry) return null;
+    if (Date.now() >= entry.expiresAtMs) {
+      this.userCache.delete(id);
+      return null;
+    }
+    return entry.user;
+  }
+
+  private setCachedUser(user: User): void {
+    if (this.userCache.size >= USER_CACHE_MAX_SIZE && !this.userCache.has(user.id)) {
+      const oldestKey = this.userCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.userCache.delete(oldestKey);
+      }
+    }
+    this.userCache.set(user.id, {
+      user,
+      expiresAtMs: Date.now() + USER_CACHE_TTL_MS,
+    });
   }
 
   private getDb(): Firestore {
@@ -92,11 +152,13 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   async init(): Promise<void> {
     if (this.db) return;
 
-    const db = new Firestore({
-      projectId: this.options.projectId,
-      databaseId: this.options.databaseId,
-      ignoreUndefinedProperties: true,
-    });
+    const db =
+      this.options.firestore ??
+      new Firestore({
+        projectId: this.options.projectId,
+        databaseId: this.options.databaseId,
+        ignoreUndefinedProperties: true,
+      });
 
     const seqRef = this.seqDocRef(db);
     await db.runTransaction(async (tx) => {
@@ -138,8 +200,12 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   }
 
   async close(): Promise<void> {
+    this.userCache.clear();
+    this.eventsSeqIndexUnavailableUntilMs = 0;
     if (this.db) {
-      await this.db.terminate();
+      if (!this.options.firestore) {
+        await this.db.terminate();
+      }
       this.db = null;
     }
   }
@@ -193,12 +259,14 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       tx.set(userRef, record);
     });
 
-    return {
+    const user: User = {
       id: input.id,
       email: normalizedEmail,
       displayName: input.displayName,
       createdAt: input.createdAt,
     };
+    this.setCachedUser(user);
+    return user;
   }
 
   async findUserByEmail(email: string): Promise<UserRecord | null> {
@@ -215,20 +283,32 @@ export class FirestoreStorageAdapter implements StorageAdapter {
 
     const userSnap = await db.collection('users').doc(userId).get();
     if (!userSnap.exists) return null;
-    return userSnap.data() as UserRecord;
+    const record = userSnap.data() as UserRecord;
+    this.setCachedUser({
+      id: record.id,
+      email: record.email,
+      displayName: record.displayName,
+      createdAt: record.createdAt,
+    });
+    return record;
   }
 
   async findUserById(id: string): Promise<User | null> {
+    const cached = this.getCachedUser(id);
+    if (cached) return cached;
+
     const db = this.getDb();
     const userSnap = await db.collection('users').doc(id).get();
     if (!userSnap.exists) return null;
     const data = userSnap.data() as UserRecord;
-    return {
+    const user: User = {
       id: data.id,
       email: data.email,
       displayName: data.displayName,
       createdAt: data.createdAt,
     };
+    this.setCachedUser(user);
+    return user;
   }
 
   async createInvite(input: {
@@ -285,7 +365,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       if (!babySnap.exists) {
         return { ok: false, error: 'BABY_NOT_FOUND' };
       }
-      const baby = babySnap.data() as Baby;
+      const baby = stripBabyInternalFields(babySnap.data() as FirestoreBabyDoc);
       if (baby.deletedAt !== null && baby.deletedAt !== undefined) {
         return { ok: false, error: 'BABY_NOT_FOUND' };
       }
@@ -640,7 +720,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
 
             if (!existingBabySnap.exists) {
               const seq = this.allocateSeq(db, tx, currentSeq);
-              const newBaby: Baby = {
+              const newBaby: FirestoreBabyDoc = {
                 id: baby.id,
                 name: baby.name,
                 dob: baby.dob,
@@ -653,6 +733,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
                 updatedAt: effectiveUpdatedAt,
                 deletedAt: baby.deletedAt ?? null,
                 serverSeq: seq,
+                lastEventSeq: 0,
               };
               const newMember: BabyMember = {
                 id: crypto.randomUUID(),
@@ -680,7 +761,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
                 recordReject('Forbidden: parent role required to modify baby');
                 return;
               }
-              const existingBaby = existingBabySnap.data() as Baby;
+              const existingBaby = existingBabySnap.data() as FirestoreBabyDoc;
               const existingUpdatedMs = Date.parse(existingBaby.updatedAt);
               if (effectiveUpdatedAtMs < existingUpdatedMs) {
                 recordAck(existingBaby.serverSeq ?? 0);
@@ -688,7 +769,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
               }
 
               const seq = this.allocateSeq(db, tx, currentSeq);
-              const updatedBaby: Baby = {
+              const updatedBaby: FirestoreBabyDoc = {
                 ...existingBaby,
                 name: baby.name,
                 dob: baby.dob,
@@ -870,6 +951,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
                 } as TrackingEvent);
 
             tx.set(eventRef, nextEvt);
+            tx.set(babyRef, { lastEventSeq: seq }, { merge: true });
             recordAck(seq);
           } else {
             // op === 'delete' for event
@@ -939,6 +1021,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
                   serverSeq: seq,
                 } as TrackingEvent;
                 tx.set(eventRef, tombstone);
+                tx.set(babyRef, { lastEventSeq: seq }, { merge: true });
                 recordAck(seq);
               } else {
                 const currentSeq = await this.getCurrentSeq(db, tx);
@@ -1009,6 +1092,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
               },
               { merge: true },
             );
+            tx.set(babyRef, { lastEventSeq: seq }, { merge: true });
             recordAck(seq);
           }
         }
@@ -1023,12 +1107,60 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     };
   }
 
+  private async fetchBabyEvents(
+    db: Firestore,
+    babyId: string,
+    sinceSeq: number,
+  ): Promise<TrackingEvent[]> {
+    const canUseIndexedDelta =
+      sinceSeq > 0 &&
+      (this.eventsSeqIndexUnavailableUntilMs === 0 ||
+        Date.now() >= this.eventsSeqIndexUnavailableUntilMs);
+
+    if (canUseIndexedDelta) {
+      try {
+        const snap = await db
+          .collection('events')
+          .where('babyId', '==', babyId)
+          .where('serverSeq', '>', sinceSeq)
+          .get();
+        this.eventsSeqIndexUnavailableUntilMs = 0;
+        return snap.docs.map((d) => d.data() as TrackingEvent);
+      } catch (err) {
+        if (!isMissingIndexError(err)) {
+          throw err;
+        }
+        // Composite index (babyId, serverSeq) is not yet provisioned; fall back
+        // to single-field babyId scan and retry periodically so newly created
+        // indexes take effect automatically without a restart.
+        this.eventsSeqIndexUnavailableUntilMs =
+          Date.now() + EVENTS_INDEX_RETRY_MS;
+      }
+    }
+
+    const snap = await db
+      .collection('events')
+      .where('babyId', '==', babyId)
+      .get();
+    return snap.docs.map((d) => d.data() as TrackingEvent);
+  }
+
   async pullSince(input: {
     userId: string;
     sinceSeq: number;
   }): Promise<SyncPullResponse> {
     const db = this.getDb();
     const latestSeq = await this.getCurrentSeq(db);
+
+    // Fast path: nothing has changed globally since the client's last sync.
+    if (latestSeq <= input.sinceSeq) {
+      return {
+        babies: [],
+        members: [],
+        events: [],
+        latestSeq,
+      };
+    }
 
     const myMembershipsSnap = await db
       .collection('baby_members')
@@ -1064,14 +1196,21 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         activeRoleByBabyId.get(babyId) ?? 'viewer',
       );
 
-      const [babySnap, membersSnap, eventsSnap] = await Promise.all([
+      const [babySnap, membersSnap] = await Promise.all([
         db.collection('babies').doc(babyId).get(),
         db.collection('baby_members').where('babyId', '==', babyId).get(),
-        db.collection('events').where('babyId', '==', babyId).get(),
       ]);
 
-      if (babySnap.exists) {
-        const b = babySnap.data() as Baby;
+      const rawBaby = babySnap.exists
+        ? (babySnap.data() as FirestoreBabyDoc)
+        : null;
+      const lastEventSeq =
+        rawBaby && typeof rawBaby.lastEventSeq === 'number'
+          ? rawBaby.lastEventSeq
+          : null;
+
+      if (rawBaby) {
+        const b = stripBabyInternalFields(rawBaby);
         if (isNew || (b.serverSeq ?? 0) > input.sinceSeq) {
           babies.push(b);
         }
@@ -1084,13 +1223,24 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         }
       }
 
-      for (const d of eventsSnap.docs) {
-        const e = d.data() as TrackingEvent;
-        if (e.type === 'pumping' && !allowPumping) {
-          continue;
-        }
-        if (isNew || (e.serverSeq ?? 0) > input.sinceSeq) {
-          events.push(e);
+      // Skip querying events when another baby/account advanced global latestSeq
+      // but no event for this baby has changed since input.sinceSeq.
+      const shouldQueryEvents =
+        isNew || lastEventSeq === null || lastEventSeq > input.sinceSeq;
+
+      if (shouldQueryEvents) {
+        const babyEvents = await this.fetchBabyEvents(
+          db,
+          babyId,
+          isNew ? 0 : input.sinceSeq,
+        );
+        for (const e of babyEvents) {
+          if (e.type === 'pumping' && !allowPumping) {
+            continue;
+          }
+          if (isNew || (e.serverSeq ?? 0) > input.sinceSeq) {
+            events.push(e);
+          }
         }
       }
     }

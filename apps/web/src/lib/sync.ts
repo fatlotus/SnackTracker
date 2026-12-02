@@ -10,7 +10,7 @@ import { notifyStoreChange, subscribeStore } from './store.js';
 export const LAST_SYNC_SEQ_META_KEY = 'last_sync_seq';
 const CURRENT_USER_META_KEY = 'current_user';
 export const SYNC_PUSH_BATCH_SIZE = 100;
-export const DEFAULT_POLL_INTERVAL_MS = 12_000;
+export const DEFAULT_POLL_INTERVAL_MS = 30_000;
 export const DEFAULT_BASE_BACKOFF_MS = 1_000;
 export const DEFAULT_MAX_BACKOFF_MS = 60_000;
 export const STORE_SYNC_DEBOUNCE_MS = 150;
