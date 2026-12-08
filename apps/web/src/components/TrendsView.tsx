@@ -6,6 +6,7 @@ import {
   type TrackingEvent,
 } from '@baby-tracker/shared';
 import { useI18n } from '../lib/i18n.js';
+import { DailyPatternChart } from './DailyPatternChart.js';
 import {
   getLocalTimeZone,
   getTodayDateKey,
@@ -17,6 +18,7 @@ interface TrendsViewProps {
   volumeUnit: VolumeUnit;
   nowMs: number;
   canAccessPumping?: boolean;
+  babyDob?: string;
 }
 
 export function TrendsView({
@@ -24,9 +26,11 @@ export function TrendsView({
   volumeUnit,
   nowMs,
   canAccessPumping = true,
+  babyDob,
 }: TrendsViewProps) {
   const { t, locale, formatDurationShort, formatVolume, buildTrendSeries } =
     useI18n();
+  const [activeView, setActiveView] = useState<'summary' | 'pattern'>('summary');
   const [days, setDays] = useState<7 | 14 | 30>(7);
   const timeZone = getLocalTimeZone();
   const endDateKey = getTodayDateKey(timeZone, nowMs);
@@ -70,35 +74,84 @@ export function TrendsView({
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
             {t('trends.title')}
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t('trends.rangeLabel', {
-              start: startDateKey,
-              end: endDateKey,
-              tz: timeZone,
-            })}
-          </p>
+          {activeView === 'summary' && (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('trends.rangeLabel', {
+                start: startDateKey,
+                end: endDateKey,
+                tz: timeZone,
+              })}
+            </p>
+          )}
         </div>
 
-        <div className="bt-card inline-flex p-1">
-          {([7, 14, 30] as const).map((d) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="tablist"
+            aria-label={t('trends.tabsAria')}
+            className="bt-card inline-flex p-1"
+          >
             <button
-              key={d}
               type="button"
-              aria-pressed={days === d}
-              onClick={() => setDays(d)}
+              role="tab"
+              aria-selected={activeView === 'summary'}
+              onClick={() => setActiveView('summary')}
               className={`bt-focus-ring min-h-[44px] rounded-lg px-3 text-sm font-medium ${
-                days === d
+                activeView === 'summary'
                   ? 'bg-teal-600 text-white'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
               }`}
             >
-              {t('trends.daysUnit', { days: d })}
+              {t('trends.tab.summary')}
             </button>
-          ))}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'pattern'}
+              onClick={() => setActiveView('pattern')}
+              className={`bt-focus-ring min-h-[44px] rounded-lg px-3 text-sm font-medium ${
+                activeView === 'pattern'
+                  ? 'bg-teal-600 text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              {t('trends.tab.pattern')}
+            </button>
+          </div>
+
+          {activeView === 'summary' && (
+            <div className="bt-card inline-flex p-1">
+              {([7, 14, 30] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  aria-pressed={days === d}
+                  onClick={() => setDays(d)}
+                  className={`bt-focus-ring min-h-[44px] rounded-lg px-3 text-sm font-medium ${
+                    days === d
+                      ? 'bg-teal-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {t('trends.daysUnit', { days: d })}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Period Averages */}
+      {activeView === 'pattern' ? (
+        <DailyPatternChart
+          events={events}
+          volumeUnit={volumeUnit}
+          nowMs={nowMs}
+          canAccessPumping={canAccessPumping}
+          babyDob={babyDob}
+        />
+      ) : (
+        <>
+          {/* Period Averages */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         <div className="bt-card bt-card-sleep p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -434,6 +487,8 @@ export function TrendsView({
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

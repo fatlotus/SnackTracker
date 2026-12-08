@@ -454,6 +454,36 @@ const enUS = {
   'trends.tummyTimeChartAria':
     'Tummy time chart for {days} days, average {avg} per day',
   'trends.minutesShort': '{min}m',
+  'trends.tab.summary': 'Summary',
+  'trends.tab.pattern': 'Daily Pattern',
+  'trends.tabsAria': 'Trends views',
+  'trends.pattern.title': 'Daily Activity Pattern',
+  'trends.pattern.subtitle': '{start} to {end} ({tz})',
+  'trends.pattern.timeOfDay': 'Time of day',
+  'trends.pattern.noData': 'No data',
+  'trends.pattern.emptyState':
+    'No activities logged in this period yet. Log a sleep or feeding to see the 24-hour daily rhythm.',
+  'trends.pattern.sleep': 'Sleep',
+  'trends.pattern.awake': 'Awake',
+  'trends.pattern.eating': 'Eating',
+  'trends.pattern.pumping': 'Pumping',
+  'trends.pattern.nap': 'Nap',
+  'trends.pattern.nightSleep': 'Night sleep',
+  'trends.pattern.breastFeed': 'Breast feed',
+  'trends.pattern.bottleFeed': 'Bottle feed',
+  'trends.pattern.ongoing': 'Ongoing',
+  'trends.pattern.monthN': 'Month {month}',
+  'trends.pattern.dayN': 'Day {day}',
+  'trends.pattern.dayDetailTitle': 'Activity on {date}',
+  'trends.pattern.dayDetailNoEvents': 'No logged activities on this day.',
+  'trends.pattern.dayDetailOtherOnly':
+    'Awake activity logged (diaper, tummy time, spit-up, or vitamin).',
+  'trends.pattern.tapDayHint': 'Tap any day row to inspect exact times.',
+  'trends.pattern.rowAria': 'Inspect daily activity for {date}',
+  'trends.pattern.chartAria':
+    '24-hour daily activity pattern for {days} days showing sleep, awake, eating, and pumping',
+  'trends.pattern.chartAriaNoPumping':
+    '24-hour daily activity pattern for {days} days showing sleep, awake, and eating',
 
   // ExportPage
   'export.title': 'Pediatrician Export & Backup',
@@ -999,6 +1029,36 @@ const zhCN: Record<TranslationKey, string> = {
   'trends.tummyTimeChartTitle': '趴卧练习趋势（分钟/天）',
   'trends.tummyTimeChartAria': '{days} 天趴卧时长图表，日均 {avg}',
   'trends.minutesShort': '{min}分钟',
+  'trends.tab.summary': '统计概览',
+  'trends.tab.pattern': '每日作息图',
+  'trends.tabsAria': '趋势视图',
+  'trends.pattern.title': '24小时作息规律',
+  'trends.pattern.subtitle': '{start} 至 {end}（{tz}）',
+  'trends.pattern.timeOfDay': '时间（00:00–24:00）',
+  'trends.pattern.noData': '无记录',
+  'trends.pattern.emptyState':
+    '该时间段内暂无记录。记录一次睡眠或喂养后即可查看 24 小时作息规律。',
+  'trends.pattern.sleep': '睡眠',
+  'trends.pattern.awake': '清醒',
+  'trends.pattern.eating': '进食',
+  'trends.pattern.pumping': '吸奶',
+  'trends.pattern.nap': '小睡',
+  'trends.pattern.nightSleep': '夜睡',
+  'trends.pattern.breastFeed': '母乳亲喂',
+  'trends.pattern.bottleFeed': '奶瓶喂养',
+  'trends.pattern.ongoing': '进行中',
+  'trends.pattern.monthN': '第{month}个月',
+  'trends.pattern.dayN': '第{day}天',
+  'trends.pattern.dayDetailTitle': '{date} 活动明细',
+  'trends.pattern.dayDetailNoEvents': '当天暂无活动记录。',
+  'trends.pattern.dayDetailOtherOnly':
+    '当天仅有清醒活动记录（尿布、趴卧、吐奶或维生素）。',
+  'trends.pattern.tapDayHint': '点击任意一天可查看详细时间。',
+  'trends.pattern.rowAria': '查看 {date} 的每日活动',
+  'trends.pattern.chartAria':
+    '{days} 天 24 小时作息图，包含睡眠、清醒、进食与吸奶',
+  'trends.pattern.chartAriaNoPumping':
+    '{days} 天 24 小时作息图，包含睡眠、清醒与进食',
 
   // ExportPage
   'export.title': '儿科就诊报告导出与备份',

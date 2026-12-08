@@ -764,6 +764,7 @@ export function App() {
               volumeUnit={volumeUnit}
               nowMs={nowMs}
               canAccessPumping={canPump}
+              babyDob={activeBaby.dob}
             />
           )}
 

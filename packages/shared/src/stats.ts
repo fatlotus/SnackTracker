@@ -956,3 +956,355 @@ export function getEventsForLocalDay(
     .slice()
     .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
 }
+
+// ============================================================================
+// 24-Hour Daily Activity Pattern Builder (DST-Safe, ACL-Guarded)
+// ============================================================================
+
+export type ActivityPatternKind = 'sleep' | 'eating' | 'pumping';
+
+export type ActivityPatternSubKind =
+  | 'nap'
+  | 'night'
+  | 'breast_feed'
+  | 'bottle_feed'
+  | 'pumping';
+
+export interface ActivityPatternSegment {
+  kind: ActivityPatternKind;
+  subKind: ActivityPatternSubKind;
+  eventId: string;
+  startMs: number;
+  endMs: number;
+  startPct: number;
+  widthPct: number;
+  durationSeconds: number;
+  isOngoing: boolean;
+  volumeMl?: number | null;
+  side?: PumpingSide | BreastSide | null;
+}
+
+export interface DailyActivityRow {
+  dateKey: string;
+  dayStartMs: number;
+  dayEndMs: number;
+  hasData: boolean;
+  awakeEndPct: number;
+  segments: ActivityPatternSegment[];
+  pumpingSegments: ActivityPatternSegment[];
+}
+
+export interface BuildDailyActivityPatternOptions {
+  includePumping: boolean;
+}
+
+function clampPct(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value >= 100) return 100;
+  return value;
+}
+
+interface InternalDayBucket {
+  dateKey: string;
+  dayStartMs: number;
+  dayEndMs: number;
+  dayDurationMs: number;
+  hasData: boolean;
+  segments: ActivityPatternSegment[];
+  pumpingSegments: ActivityPatternSegment[];
+}
+
+function findDayIndexForTimestamp(
+  buckets: readonly InternalDayBucket[],
+  tsMs: number,
+): number {
+  let lo = 0;
+  let hi = buckets.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const b = buckets[mid]!;
+    if (tsMs < b.dayStartMs) {
+      hi = mid - 1;
+    } else if (tsMs >= b.dayEndMs) {
+      lo = mid + 1;
+    } else {
+      return mid;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Builds a DST-safe, per-day 24-hour activity pattern across `[startDateKey, endDateKey]`
+ * (oldest first) for the time-of-day visualization.
+ *
+ * - Soft-deleted events (`deletedAt != null`) are excluded.
+ * - When `options.includePumping` is `false`, pumping events are filtered out BEFORE
+ *   computing `hasData`, preventing any side-channel leak on pumping-only days.
+ * - `pumpingSegments` are kept separate from baby-state `segments` (sleep & eating)
+ *   so overlapping pumping never erases sleep or feeding bars.
+ * - 23h spring-forward and 25h fall-back DST days are normalized proportionally to `[0, 100]`
+ *   using exact `localDayBounds(dateKey, timeZone)`.
+ */
+export function buildDailyActivityPattern(
+  events: readonly TrackingEvent[],
+  startDateKey: string,
+  endDateKey: string,
+  timeZone: string,
+  nowMs: number,
+  options: BuildDailyActivityPatternOptions,
+): DailyActivityRow[] {
+  // Validate date keys upfront (throws RangeError on malformed dates)
+  parseDateKey(startDateKey);
+  parseDateKey(endDateKey);
+  if (startDateKey > endDateKey) {
+    return [];
+  }
+
+  const buckets: InternalDayBucket[] = [];
+  let current = startDateKey;
+  while (current <= endDateKey) {
+    const { startMs, endMs } = localDayBounds(current, timeZone);
+    buckets.push({
+      dateKey: current,
+      dayStartMs: startMs,
+      dayEndMs: endMs,
+      dayDurationMs: Math.max(1, endMs - startMs),
+      hasData: false,
+      segments: [],
+      pumpingSegments: [],
+    });
+    current = addDays(current, 1);
+  }
+
+  if (buckets.length === 0) {
+    return [];
+  }
+
+  const rangeStartMs = buckets[0]!.dayStartMs;
+  const rangeEndMs = buckets[buckets.length - 1]!.dayEndMs;
+
+  const markDaysWithData = (segStartMs: number, segEndMs: number): void => {
+    if (segEndMs < rangeStartMs || segStartMs >= rangeEndMs) return;
+    if (segEndMs <= segStartMs) {
+      const idx = findDayIndexForTimestamp(buckets, segStartMs);
+      if (idx >= 0) {
+        buckets[idx]!.hasData = true;
+      }
+      return;
+    }
+    const clampedStart = Math.max(segStartMs, rangeStartMs);
+    let idx = findDayIndexForTimestamp(buckets, clampedStart);
+    if (idx < 0) return;
+    while (idx < buckets.length && buckets[idx]!.dayStartMs < segEndMs) {
+      buckets[idx]!.hasData = true;
+      idx += 1;
+    }
+  };
+
+  const addClippedSegments = (
+    target: 'segments' | 'pumpingSegments',
+    segStartMs: number,
+    segEndMs: number,
+    meta: Omit<
+      ActivityPatternSegment,
+      'startMs' | 'endMs' | 'startPct' | 'widthPct' | 'durationSeconds'
+    >,
+  ): void => {
+    if (segEndMs < rangeStartMs || segStartMs >= rangeEndMs) return;
+
+    if (segEndMs <= segStartMs) {
+      const idx = findDayIndexForTimestamp(buckets, segStartMs);
+      if (idx < 0) return;
+      const bucket = buckets[idx]!;
+      bucket.hasData = true;
+      const startPct = clampPct(
+        ((segStartMs - bucket.dayStartMs) / bucket.dayDurationMs) * 100,
+      );
+      bucket[target].push({
+        ...meta,
+        startMs: segStartMs,
+        endMs: segStartMs,
+        startPct,
+        widthPct: 0,
+        durationSeconds: 0,
+      });
+      return;
+    }
+
+    const clampedInitialStart = Math.max(segStartMs, rangeStartMs);
+    let idx = findDayIndexForTimestamp(buckets, clampedInitialStart);
+    if (idx < 0) return;
+
+    while (idx < buckets.length && buckets[idx]!.dayStartMs < segEndMs) {
+      const bucket = buckets[idx]!;
+      const clampedStart = Math.max(segStartMs, bucket.dayStartMs);
+      const clampedEnd = Math.min(segEndMs, bucket.dayEndMs);
+      if (clampedEnd > clampedStart) {
+        bucket.hasData = true;
+        const startPct = clampPct(
+          ((clampedStart - bucket.dayStartMs) / bucket.dayDurationMs) * 100,
+        );
+        const endPct = clampPct(
+          ((clampedEnd - bucket.dayStartMs) / bucket.dayDurationMs) * 100,
+        );
+        bucket[target].push({
+          ...meta,
+          startMs: clampedStart,
+          endMs: clampedEnd,
+          startPct,
+          widthPct: Math.max(0, endPct - startPct),
+          durationSeconds: (clampedEnd - clampedStart) / 1000,
+        });
+      }
+      idx += 1;
+    }
+  };
+
+  for (const event of events) {
+    if (!isActiveEvent(event)) continue;
+    // Strict ACL guard BEFORE touching hasData (prevents side-channel leak)
+    if (!options.includePumping && event.type === 'pumping') continue;
+
+    const evStartMs = Date.parse(event.startedAt);
+    const evEndMs = effectiveEventEndMs(event, nowMs);
+
+    switch (event.type) {
+      case 'sleep': {
+        addClippedSegments('segments', evStartMs, evEndMs, {
+          kind: 'sleep',
+          subKind: event.payload.category,
+          eventId: event.id,
+          isOngoing: event.endedAt === null,
+        });
+        break;
+      }
+
+      case 'breast_feed': {
+        const { segments, pausedAt, totalLeftSeconds, totalRightSeconds } =
+          event.payload;
+        if (segments.length > 0) {
+          for (const seg of segments) {
+            const segStartMs = Date.parse(seg.startedAt);
+            let segEndMs: number;
+            let segOngoing = false;
+            if (seg.endedAt !== null) {
+              segEndMs = Date.parse(seg.endedAt);
+            } else if (event.endedAt !== null) {
+              segEndMs = Date.parse(event.endedAt);
+            } else if (pausedAt !== null) {
+              segEndMs = Math.max(segStartMs, Date.parse(pausedAt));
+            } else {
+              segEndMs = Math.max(segStartMs, nowMs);
+              segOngoing = true;
+            }
+            addClippedSegments(
+              'segments',
+              segStartMs,
+              Math.max(segStartMs, segEndMs),
+              {
+                kind: 'eating',
+                subKind: 'breast_feed',
+                eventId: event.id,
+                isOngoing: segOngoing,
+                side: seg.side,
+              },
+            );
+          }
+        } else {
+          const fallbackDurationMs =
+            Math.max(0, totalLeftSeconds + totalRightSeconds) * 1000;
+          const isOngoing = event.endedAt === null && pausedAt === null;
+          let fallbackEndMs: number;
+          if (event.endedAt !== null) {
+            fallbackEndMs = Math.max(evEndMs, evStartMs + fallbackDurationMs);
+          } else if (pausedAt !== null) {
+            fallbackEndMs = Math.max(
+              evStartMs,
+              Date.parse(pausedAt),
+              evStartMs + fallbackDurationMs,
+            );
+          } else {
+            fallbackEndMs = Math.max(evEndMs, evStartMs + fallbackDurationMs);
+          }
+          const side: BreastSide | null =
+            totalLeftSeconds > 0 && totalRightSeconds === 0
+              ? 'left'
+              : totalRightSeconds > 0 && totalLeftSeconds === 0
+                ? 'right'
+                : null;
+          addClippedSegments('segments', evStartMs, fallbackEndMs, {
+            kind: 'eating',
+            subKind: 'breast_feed',
+            eventId: event.id,
+            isOngoing,
+            side,
+          });
+        }
+        break;
+      }
+
+      case 'bottle_feed': {
+        addClippedSegments('segments', evStartMs, evEndMs, {
+          kind: 'eating',
+          subKind: 'bottle_feed',
+          eventId: event.id,
+          isOngoing: event.endedAt === null,
+          volumeMl: event.payload.volumeMl,
+        });
+        break;
+      }
+
+      case 'pumping': {
+        addClippedSegments('pumpingSegments', evStartMs, evEndMs, {
+          kind: 'pumping',
+          subKind: 'pumping',
+          eventId: event.id,
+          isOngoing: event.endedAt === null,
+          volumeMl: event.payload.volumeMl,
+          side: event.payload.side ?? null,
+        });
+        break;
+      }
+
+      case 'diaper':
+      case 'spit_up':
+      case 'vitamin':
+      case 'tummy_time': {
+        markDaysWithData(evStartMs, evEndMs);
+        break;
+      }
+    }
+  }
+
+  return buckets.map((bucket) => {
+    bucket.segments.sort(
+      (a, b) =>
+        a.startMs - b.startMs ||
+        (a.kind === b.kind ? 0 : a.kind === 'sleep' ? -1 : 1),
+    );
+    bucket.pumpingSegments.sort((a, b) => a.startMs - b.startMs);
+
+    let awakeEndPct = 0;
+    if (bucket.hasData && nowMs > bucket.dayStartMs) {
+      if (nowMs >= bucket.dayEndMs) {
+        awakeEndPct = 100;
+      } else {
+        awakeEndPct = clampPct(
+          ((nowMs - bucket.dayStartMs) / bucket.dayDurationMs) * 100,
+        );
+      }
+    }
+
+    return {
+      dateKey: bucket.dateKey,
+      dayStartMs: bucket.dayStartMs,
+      dayEndMs: bucket.dayEndMs,
+      hasData: bucket.hasData,
+      awakeEndPct,
+      segments: bucket.segments,
+      pumpingSegments: bucket.pumpingSegments,
+    };
+  });
+}
+

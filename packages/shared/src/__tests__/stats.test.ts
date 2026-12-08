@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TrackingEvent } from '../schemas.js';
 import {
   addDays,
+  buildDailyActivityPattern,
   computeDailyStats,
   computeDateRangeStats,
   computeLastActivitySummary,
@@ -672,3 +673,328 @@ describe('range stats, period averages, last activity, and day events', () => {
     expect(summary.lastTummyTime?.durationSeconds).toBe(300);
   });
 });
+
+describe('buildDailyActivityPattern', () => {
+  const tz = 'America/New_York';
+
+  it('splits overnight and multi-day sleep across local midnight boundaries', () => {
+    // Starts 2026-06-01 22:00 EDT (2026-06-02T02:00:00Z)
+    // Ends   2026-06-03 06:00 EDT (2026-06-03T10:00:00Z) -> 32h across 3 days
+    const sleep: TrackingEvent = {
+      ...makeBase('2026-06-02T02:00:00.000Z', '2026-06-03T10:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night', location: 'crib' },
+    };
+    const nowMs = Date.parse('2026-06-05T12:00:00.000Z');
+
+    const rows = buildDailyActivityPattern(
+      [sleep],
+      '2026-06-01',
+      '2026-06-04',
+      tz,
+      nowMs,
+      { includePumping: true },
+    );
+
+    expect(rows.map((r) => r.dateKey)).toEqual([
+      '2026-06-01',
+      '2026-06-02',
+      '2026-06-03',
+      '2026-06-04',
+    ]);
+
+    // Day 1: 22:00–24:00 (2h / 24h)
+    expect(rows[0]!.hasData).toBe(true);
+    expect(rows[0]!.awakeEndPct).toBe(100);
+    expect(rows[0]!.segments).toHaveLength(1);
+    expect(rows[0]!.segments[0]!.startPct).toBeCloseTo((22 / 24) * 100, 4);
+    expect(rows[0]!.segments[0]!.widthPct).toBeCloseTo((2 / 24) * 100, 4);
+    expect(rows[0]!.segments[0]!.durationSeconds).toBe(7200);
+    expect(rows[0]!.segments[0]!.subKind).toBe('night');
+
+    // Day 2: 00:00–24:00 (full day)
+    expect(rows[1]!.hasData).toBe(true);
+    expect(rows[1]!.segments).toHaveLength(1);
+    expect(rows[1]!.segments[0]!.startPct).toBeCloseTo(0, 4);
+    expect(rows[1]!.segments[0]!.widthPct).toBeCloseTo(100, 4);
+    expect(rows[1]!.segments[0]!.durationSeconds).toBe(86400);
+
+    // Day 3: 00:00–06:00 (6h / 24h)
+    expect(rows[2]!.hasData).toBe(true);
+    expect(rows[2]!.segments).toHaveLength(1);
+    expect(rows[2]!.segments[0]!.startPct).toBeCloseTo(0, 4);
+    expect(rows[2]!.segments[0]!.widthPct).toBeCloseTo(25, 4);
+    expect(rows[2]!.segments[0]!.durationSeconds).toBe(21600);
+
+    // Day 4: no data
+    expect(rows[3]!.hasData).toBe(false);
+    expect(rows[3]!.awakeEndPct).toBe(0);
+    expect(rows[3]!.segments).toHaveLength(0);
+  });
+
+  it('normalizes 23h DST spring-forward and 25h DST fall-back days proportionally to [0, 100]', () => {
+    // Spring-forward: 2026-03-08 00:00 EST (05:00Z) to 2026-03-09 00:00 EDT (04:00Z) -> 23h
+    const springSleep: TrackingEvent = {
+      ...makeBase('2026-03-08T05:00:00.000Z', '2026-03-09T04:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    const springRows = buildDailyActivityPattern(
+      [springSleep],
+      '2026-03-08',
+      '2026-03-08',
+      tz,
+      Date.parse('2026-03-10T12:00:00.000Z'),
+      { includePumping: false },
+    );
+    expect(springRows[0]!.segments).toHaveLength(1);
+    expect(springRows[0]!.segments[0]!.startPct).toBeCloseTo(0, 4);
+    expect(springRows[0]!.segments[0]!.widthPct).toBeCloseTo(100, 4);
+    expect(springRows[0]!.segments[0]!.durationSeconds).toBe(23 * 3600);
+
+    // Fall-back: 2026-11-01 00:00 EDT (04:00Z) to 2026-11-02 00:00 EST (05:00Z) -> 25h
+    const fallSleep: TrackingEvent = {
+      ...makeBase('2026-11-01T04:00:00.000Z', '2026-11-02T05:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    const fallRows = buildDailyActivityPattern(
+      [fallSleep],
+      '2026-11-01',
+      '2026-11-01',
+      tz,
+      Date.parse('2026-11-05T12:00:00.000Z'),
+      { includePumping: false },
+    );
+    expect(fallRows[0]!.segments).toHaveLength(1);
+    expect(fallRows[0]!.segments[0]!.startPct).toBeCloseTo(0, 4);
+    expect(fallRows[0]!.segments[0]!.widthPct).toBeCloseTo(100, 4);
+    expect(fallRows[0]!.segments[0]!.widthPct).toBeLessThanOrEqual(100);
+    expect(fallRows[0]!.segments[0]!.durationSeconds).toBe(25 * 3600);
+  });
+
+  it('handles ongoing timers, paused breast feeds, empty-segments fallback, and clock skew', () => {
+    // Today is 2026-06-10 in UTC, nowMs = 12:00:00Z (50% of day)
+    const nowMs = Date.parse('2026-06-10T12:00:00.000Z');
+
+    // Ongoing sleep started at 10:00Z
+    const ongoingSleep: TrackingEvent = {
+      ...makeBase('2026-06-10T10:00:00.000Z', null),
+      type: 'sleep',
+      payload: { category: 'nap' },
+    };
+
+    // Paused breast_feed with 2 segments and a 10m pause gap
+    const pausedBreast: TrackingEvent = {
+      ...makeBase('2026-06-10T06:00:00.000Z', null),
+      type: 'breast_feed',
+      payload: {
+        segments: [
+          {
+            side: 'left',
+            startedAt: '2026-06-10T06:00:00.000Z',
+            endedAt: '2026-06-10T06:10:00.000Z',
+          },
+          {
+            side: 'right',
+            startedAt: '2026-06-10T06:20:00.000Z',
+            endedAt: null,
+          },
+        ],
+        pausedAt: '2026-06-10T06:30:00.000Z',
+        totalLeftSeconds: 600,
+        totalRightSeconds: 600,
+      },
+    };
+
+    // Manual breast_feed with empty segments falling back to totalLeftSeconds + totalRightSeconds
+    const fallbackBreast: TrackingEvent = {
+      ...makeBase('2026-06-10T08:00:00.000Z', '2026-06-10T08:00:00.000Z'),
+      type: 'breast_feed',
+      payload: {
+        segments: [],
+        pausedAt: null,
+        totalLeftSeconds: 600,
+        totalRightSeconds: 300,
+      },
+    };
+
+    // Clock-skewed ongoing event with startedAt > nowMs
+    const skewedFeed: TrackingEvent = {
+      ...makeBase('2026-06-10T12:30:00.000Z', null),
+      type: 'bottle_feed',
+      payload: { volumeMl: 60, milkType: 'formula' },
+    };
+
+    const rows = buildDailyActivityPattern(
+      [ongoingSleep, pausedBreast, fallbackBreast, skewedFeed],
+      '2026-06-10',
+      '2026-06-11',
+      'UTC',
+      nowMs,
+      { includePumping: true },
+    );
+
+    // Today (2026-06-10): awakeEndPct = 50%
+    expect(rows[0]!.hasData).toBe(true);
+    expect(rows[0]!.awakeEndPct).toBeCloseTo(50, 4);
+
+    // Segments: pausedBreast (2 segs), fallbackBreast (1 seg), ongoingSleep (1 seg), skewedFeed (1 seg)
+    const segs = rows[0]!.segments;
+    expect(segs).toHaveLength(5);
+
+    expect(segs[0]!.subKind).toBe('breast_feed');
+    expect(segs[0]!.durationSeconds).toBe(600);
+    expect(segs[0]!.isOngoing).toBe(false);
+
+    expect(segs[1]!.subKind).toBe('breast_feed');
+    expect(segs[1]!.durationSeconds).toBe(600); // clamped to pausedAt 06:30Z
+    expect(segs[1]!.isOngoing).toBe(false);
+
+    expect(segs[2]!.subKind).toBe('breast_feed');
+    expect(segs[2]!.durationSeconds).toBe(900); // 600 + 300 fallback
+
+    expect(segs[3]!.subKind).toBe('nap');
+    expect(segs[3]!.durationSeconds).toBe(7200); // 10:00Z -> 12:00Z
+    expect(segs[3]!.isOngoing).toBe(true);
+
+    expect(segs[4]!.subKind).toBe('bottle_feed');
+    expect(segs[4]!.widthPct).toBe(0);
+    expect(segs[4]!.durationSeconds).toBe(0);
+    expect(segs[4]!.isOngoing).toBe(true);
+
+    // Future day (2026-06-11): awakeEndPct = 0
+    expect(rows[1]!.hasData).toBe(false);
+    expect(rows[1]!.awakeEndPct).toBe(0);
+  });
+
+  it('preserves zero-duration manual bottle/pumping logs, excludes soft-deleted events, and keeps overlapping pumping separate', () => {
+    const nowMs = Date.parse('2026-06-12T00:00:00.000Z');
+    const sleep: TrackingEvent = {
+      ...makeBase('2026-06-10T00:00:00.000Z', '2026-06-10T06:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    const zeroBottle: TrackingEvent = {
+      ...makeBase('2026-06-10T09:00:00.000Z', '2026-06-10T09:00:00.000Z'),
+      type: 'bottle_feed',
+      payload: { volumeMl: 120, milkType: 'breastmilk' },
+    };
+    const overlapPump: TrackingEvent = {
+      ...makeBase('2026-06-10T03:00:00.000Z', '2026-06-10T03:20:00.000Z'),
+      type: 'pumping',
+      payload: { volumeMl: 95, side: 'both' },
+    };
+    const zeroPump: TrackingEvent = {
+      ...makeBase('2026-06-10T15:00:00.000Z', '2026-06-10T15:00:00.000Z'),
+      type: 'pumping',
+      payload: { volumeMl: 80, side: 'left' },
+    };
+    const deletedSleep: TrackingEvent = {
+      ...makeBase('2026-06-10T12:00:00.000Z', '2026-06-10T14:00:00.000Z'),
+      deletedAt: '2026-06-10T14:05:00.000Z',
+      type: 'sleep',
+      payload: { category: 'nap' },
+    };
+
+    const rows = buildDailyActivityPattern(
+      [sleep, zeroBottle, overlapPump, zeroPump, deletedSleep],
+      '2026-06-10',
+      '2026-06-10',
+      'UTC',
+      nowMs,
+      { includePumping: true },
+    );
+
+    const day = rows[0]!;
+    expect(day.hasData).toBe(true);
+    // Baby-state segments: sleep + zeroBottle (deletedSleep excluded, pumping kept separate)
+    expect(day.segments).toHaveLength(2);
+    expect(day.segments[0]!.kind).toBe('sleep');
+    expect(day.segments[0]!.widthPct).toBeCloseTo(25, 4);
+    expect(day.segments[1]!.kind).toBe('eating');
+    expect(day.segments[1]!.subKind).toBe('bottle_feed');
+    expect(day.segments[1]!.startPct).toBeCloseTo(37.5, 4);
+    expect(day.segments[1]!.widthPct).toBe(0);
+    expect(day.segments[1]!.durationSeconds).toBe(0);
+    expect(day.segments[1]!.volumeMl).toBe(120);
+
+    // Pumping overlay segments: overlapPump + zeroPump
+    expect(day.pumpingSegments).toHaveLength(2);
+    expect(day.pumpingSegments[0]!.startPct).toBeCloseTo(12.5, 4);
+    expect(day.pumpingSegments[0]!.durationSeconds).toBe(1200);
+    expect(day.pumpingSegments[0]!.volumeMl).toBe(95);
+    expect(day.pumpingSegments[1]!.startPct).toBeCloseTo(62.5, 4);
+    expect(day.pumpingSegments[1]!.widthPct).toBe(0);
+    expect(day.pumpingSegments[1]!.durationSeconds).toBe(0);
+  });
+
+  it('enforces includePumping: false ACL with zero side-channel leak on pumping-only days', () => {
+    const nowMs = Date.parse('2026-06-12T00:00:00.000Z');
+    const pumpOnlyDayEvent: TrackingEvent = {
+      ...makeBase('2026-06-09T10:00:00.000Z', '2026-06-09T10:20:00.000Z'),
+      type: 'pumping',
+      payload: { volumeMl: 100, side: 'both' },
+    };
+    const sharedDayDiaper: TrackingEvent = {
+      ...makeBase('2026-06-10T11:00:00.000Z', '2026-06-10T11:00:00.000Z'),
+      type: 'diaper',
+      payload: { kind: 'wet' },
+    };
+    const sharedDayPump: TrackingEvent = {
+      ...makeBase('2026-06-10T14:00:00.000Z', '2026-06-10T14:15:00.000Z'),
+      type: 'pumping',
+      payload: { volumeMl: 90, side: 'right' },
+    };
+
+    const nonParentRows = buildDailyActivityPattern(
+      [pumpOnlyDayEvent, sharedDayDiaper, sharedDayPump],
+      '2026-06-09',
+      '2026-06-10',
+      'UTC',
+      nowMs,
+      { includePumping: false },
+    );
+
+    // Day 1 (pumping-only): MUST remain hasData: false & awakeEndPct: 0!
+    expect(nonParentRows[0]!.hasData).toBe(false);
+    expect(nonParentRows[0]!.awakeEndPct).toBe(0);
+    expect(nonParentRows[0]!.segments).toHaveLength(0);
+    expect(nonParentRows[0]!.pumpingSegments).toHaveLength(0);
+
+    // Day 2 (diaper + pumping): hasData: true from diaper, zero pumpingSegments
+    expect(nonParentRows[1]!.hasData).toBe(true);
+    expect(nonParentRows[1]!.awakeEndPct).toBe(100);
+    expect(nonParentRows[1]!.segments).toHaveLength(0);
+    expect(nonParentRows[1]!.pumpingSegments).toHaveLength(0);
+
+    // Parent sees both days with pumpingSegments populated
+    const parentRows = buildDailyActivityPattern(
+      [pumpOnlyDayEvent, sharedDayDiaper, sharedDayPump],
+      '2026-06-09',
+      '2026-06-10',
+      'UTC',
+      nowMs,
+      { includePumping: true },
+    );
+    expect(parentRows[0]!.hasData).toBe(true);
+    expect(parentRows[0]!.awakeEndPct).toBe(100);
+    expect(parentRows[0]!.pumpingSegments).toHaveLength(1);
+    expect(parentRows[1]!.pumpingSegments).toHaveLength(1);
+  });
+
+  it('handles reversed or invalid date ranges safely', () => {
+    const nowMs = Date.parse('2026-06-12T00:00:00.000Z');
+    expect(
+      buildDailyActivityPattern([], '2026-06-10', '2026-06-05', 'UTC', nowMs, {
+        includePumping: false,
+      }),
+    ).toEqual([]);
+    expect(() =>
+      buildDailyActivityPattern([], 'invalid', '2026-06-10', 'UTC', nowMs, {
+        includePumping: false,
+      }),
+    ).toThrow(RangeError);
+  });
+});
+
