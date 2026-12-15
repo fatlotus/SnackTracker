@@ -213,6 +213,34 @@ const AUTO_END_SLEEP_TYPES = new Set<TrackingEvent['type']>([
   'tummy_time',
 ]);
 
+function buildAutoEndSleepEvents(
+  babyEvents: readonly TrackingEvent[],
+  cutoffIso: string,
+  updatedAt: string,
+  updatedByUserId: string,
+): SleepEvent[] {
+  const cutoffMs = Date.parse(cutoffIso);
+  const endedSleeps: SleepEvent[] = [];
+  for (const existing of babyEvents) {
+    if (
+      existing.type === 'sleep' &&
+      !existing.deletedAt &&
+      existing.endedAt === null &&
+      Date.parse(existing.startedAt) <= cutoffMs
+    ) {
+      endedSleeps.push(
+        TrackingEventSchema.parse({
+          ...existing,
+          endedAt: cutoffIso,
+          updatedAt,
+          updatedByUserId,
+        }) as SleepEvent,
+      );
+    }
+  }
+  return endedSleeps;
+}
+
 async function putEventAtomic(
   event: TrackingEvent,
   op: 'upsert' | 'delete' = 'upsert',
@@ -238,32 +266,24 @@ async function putEventAtomic(
       .objectStore('events')
       .index('by-babyId')
       .getAll(validated.babyId);
-    const newStartMs = Date.parse(validated.startedAt);
-    for (const existing of babyEvents) {
-      if (
-        existing.type === 'sleep' &&
-        !existing.deletedAt &&
-        existing.endedAt === null &&
-        Date.parse(existing.startedAt) <= newStartMs
-      ) {
-        const endedSleep = TrackingEventSchema.parse({
-          ...existing,
-          endedAt: validated.startedAt,
-          updatedAt: validated.updatedAt,
-          updatedByUserId: validated.updatedByUserId,
-        });
-        const sleepOutbox = makeOutboxItem(
-          'event',
-          endedSleep.id,
-          'upsert',
-          endedSleep as unknown as Record<string, unknown>,
-          endedSleep.updatedAt,
-        );
-        writes.push(
-          tx.objectStore('events').put(endedSleep),
-          tx.objectStore('outbox').put(sleepOutbox),
-        );
-      }
+    const endedSleeps = buildAutoEndSleepEvents(
+      babyEvents,
+      validated.startedAt,
+      validated.updatedAt,
+      validated.updatedByUserId,
+    );
+    for (const endedSleep of endedSleeps) {
+      const sleepOutbox = makeOutboxItem(
+        'event',
+        endedSleep.id,
+        'upsert',
+        endedSleep as unknown as Record<string, unknown>,
+        endedSleep.updatedAt,
+      );
+      writes.push(
+        tx.objectStore('events').put(endedSleep),
+        tx.objectStore('outbox').put(sleepOutbox),
+      );
     }
   }
 
@@ -466,6 +486,449 @@ function sumClosedSegments(segments: BreastFeedSegment[]): {
     totalLeftSeconds: leftMs / 1000,
     totalRightSeconds: rightMs / 1000,
   };
+}
+
+// ============================================================================
+// Active Timer Start-Time Adjustment & Quick-Resume Helpers
+// ============================================================================
+
+export const RESUME_WINDOW_MS = 3 * 60 * 1000;
+
+export const TIMER_EVENT_TYPES = new Set<TrackingEvent['type']>([
+  'breast_feed',
+  'bottle_feed',
+  'sleep',
+  'pumping',
+  'tummy_time',
+]);
+
+export function getActiveTimerMaxStartMs(
+  event: TrackingEvent,
+  nowMs: number = Date.now(),
+): number {
+  if (event.type === 'breast_feed') {
+    const firstSeg = event.payload.segments[0];
+    if (firstSeg?.endedAt != null) {
+      return Date.parse(firstSeg.endedAt);
+    }
+    if (event.payload.pausedAt !== null) {
+      return Date.parse(event.payload.pausedAt);
+    }
+  }
+  return nowMs;
+}
+
+export function canAdjustActiveTimerStart(
+  event: TrackingEvent,
+  deltaMinutes: number,
+  nowMs: number = Date.now(),
+): boolean {
+  if (
+    !TIMER_EVENT_TYPES.has(event.type) ||
+    event.endedAt !== null ||
+    event.deletedAt ||
+    !Number.isFinite(deltaMinutes) ||
+    deltaMinutes === 0
+  ) {
+    return false;
+  }
+  const startMs = Date.parse(event.startedAt);
+  const targetMs = startMs + deltaMinutes * 60_000;
+  if (deltaMinutes > 0) {
+    return targetMs <= getActiveTimerMaxStartMs(event, nowMs);
+  }
+  return targetMs >= 0;
+}
+
+export async function adjustActiveTimerStartTime(input: {
+  eventId: string;
+  deltaMinutes: number;
+  userId: string;
+  nowMs?: number;
+}): Promise<TrackingEvent> {
+  if (!Number.isFinite(input.deltaMinutes) || input.deltaMinutes === 0) {
+    throw new Error('deltaMinutes must be a non-zero finite number');
+  }
+  const deltaMs = Math.round(input.deltaMinutes * 60_000);
+  const refNowMs = input.nowMs ?? Date.now();
+
+  return updateEvent(input.eventId, (existing) => {
+    if (!TIMER_EVENT_TYPES.has(existing.type)) {
+      throw new Error(`Event type ${existing.type} does not have a timer`);
+    }
+    if (existing.endedAt !== null) {
+      throw new Error('Cannot adjust start time of a finished timer');
+    }
+
+    const oldStartMs = Date.parse(existing.startedAt);
+    const maxStartMs = getActiveTimerMaxStartMs(existing, refNowMs);
+    const rawNextMs = oldStartMs + deltaMs;
+    const clampedNextMs =
+      deltaMs > 0
+        ? Math.max(oldStartMs, Math.min(rawNextMs, maxStartMs))
+        : Math.max(0, rawNextMs);
+    const nextStartedAt = new Date(clampedNextMs).toISOString();
+
+    if (existing.type === 'breast_feed') {
+      const segments = existing.payload.segments.map((s, idx) =>
+        idx === 0 ? { ...s, startedAt: nextStartedAt } : { ...s },
+      );
+      const totals = sumClosedSegments(segments);
+      return {
+        ...existing,
+        startedAt: nextStartedAt,
+        updatedByUserId: input.userId,
+        payload: {
+          ...existing.payload,
+          segments,
+          totalLeftSeconds: totals.totalLeftSeconds,
+          totalRightSeconds: totals.totalRightSeconds,
+        },
+      };
+    }
+
+    return {
+      ...existing,
+      startedAt: nextStartedAt,
+      updatedByUserId: input.userId,
+    };
+  });
+}
+
+export interface ResumableSessionsForBaby {
+  breastFeed: BreastFeedEvent | null;
+  bottleFeed: BottleFeedEvent | null;
+  sleep: SleepEvent | null;
+}
+
+function pickMoreRecentCompleted<T extends TrackingEvent>(
+  current: T | null,
+  candidate: T,
+): T {
+  if (!current || current.endedAt === null) {
+    return candidate;
+  }
+  const candEnd = Date.parse(candidate.endedAt!);
+  const currEnd = Date.parse(current.endedAt);
+  if (candEnd > currEnd) {
+    return candidate;
+  }
+  if (candEnd === currEnd) {
+    return Date.parse(candidate.startedAt) >= Date.parse(current.startedAt)
+      ? candidate
+      : current;
+  }
+  return current;
+}
+
+export function findResumableSessions(
+  events: readonly TrackingEvent[],
+  nowMs: number = Date.now(),
+  windowMs: number = RESUME_WINDOW_MS,
+): ResumableSessionsForBaby {
+  let hasActiveBreast = false;
+  let hasActiveBottle = false;
+  let hasActiveSleep = false;
+  let latestBreast: BreastFeedEvent | null = null;
+  let latestBottle: BottleFeedEvent | null = null;
+  let latestSleep: SleepEvent | null = null;
+
+  for (const event of events) {
+    if (event.deletedAt != null) continue;
+    if (event.type === 'breast_feed') {
+      if (event.endedAt === null) {
+        hasActiveBreast = true;
+      } else {
+        latestBreast = pickMoreRecentCompleted(latestBreast, event);
+      }
+    } else if (event.type === 'bottle_feed') {
+      if (event.endedAt === null) {
+        hasActiveBottle = true;
+      } else {
+        latestBottle = pickMoreRecentCompleted(latestBottle, event);
+      }
+    } else if (event.type === 'sleep') {
+      if (event.endedAt === null) {
+        hasActiveSleep = true;
+      } else {
+        latestSleep = pickMoreRecentCompleted(latestSleep, event);
+      }
+    }
+  }
+
+  const withinWindow = <T extends TrackingEvent>(
+    hasActive: boolean,
+    candidate: T | null,
+  ): T | null => {
+    if (hasActive || !candidate || candidate.endedAt === null) {
+      return null;
+    }
+    const elapsedSinceEndMs = nowMs - Date.parse(candidate.endedAt);
+    if (elapsedSinceEndMs >= 0 && elapsedSinceEndMs < windowMs) {
+      return candidate;
+    }
+    return null;
+  };
+
+  return {
+    breastFeed: withinWindow(hasActiveBreast, latestBreast),
+    bottleFeed: withinWindow(hasActiveBottle, latestBottle),
+    sleep: withinWindow(hasActiveSleep, latestSleep),
+  };
+}
+
+export async function resumeCompletedSleep(input: {
+  eventId: string;
+  userId: string;
+}): Promise<SleepEvent> {
+  const db = await getDb();
+  const tx = db.transaction(['events', 'outbox'], 'readwrite');
+  const eventsStore = tx.objectStore('events');
+  const outboxStore = tx.objectStore('outbox');
+
+  const existing = await eventsStore.get(input.eventId);
+  if (!existing || existing.deletedAt) {
+    throw new Error(`Event not found: ${input.eventId}`);
+  }
+  if (existing.type !== 'sleep') {
+    throw new Error('Expected sleep event');
+  }
+  if (existing.endedAt === null) {
+    throw new Error('Sleep session is already active');
+  }
+
+  const babyEvents = await eventsStore.index('by-babyId').getAll(existing.babyId);
+  if (
+    babyEvents.some(
+      (e) => e.type === 'sleep' && !e.deletedAt && e.endedAt === null,
+    )
+  ) {
+    throw new Error('An active sleep session is already running for this baby');
+  }
+
+  const now = nowIso();
+  const resumed = TrackingEventSchema.parse({
+    ...existing,
+    endedAt: null,
+    updatedAt: now,
+    updatedByUserId: input.userId,
+  }) as SleepEvent;
+
+  const outboxItem = makeOutboxItem(
+    'event',
+    resumed.id,
+    'upsert',
+    resumed as unknown as Record<string, unknown>,
+    now,
+  );
+
+  await Promise.all([
+    eventsStore.put(resumed),
+    outboxStore.put(outboxItem),
+    tx.done,
+  ]);
+
+  notifyStoreChange();
+  return resumed;
+}
+
+export async function resumeCompletedBottleFeed(input: {
+  eventId: string;
+  userId: string;
+  at?: string;
+}): Promise<BottleFeedEvent> {
+  const db = await getDb();
+  const tx = db.transaction(['events', 'outbox'], 'readwrite');
+  const eventsStore = tx.objectStore('events');
+  const outboxStore = tx.objectStore('outbox');
+
+  const existing = await eventsStore.get(input.eventId);
+  if (!existing || existing.deletedAt) {
+    throw new Error(`Event not found: ${input.eventId}`);
+  }
+  if (existing.type !== 'bottle_feed') {
+    throw new Error('Expected bottle_feed event');
+  }
+  if (existing.endedAt === null) {
+    throw new Error('Bottle feed is already active');
+  }
+
+  const babyEvents = await eventsStore.index('by-babyId').getAll(existing.babyId);
+  if (
+    babyEvents.some(
+      (e) => e.type === 'bottle_feed' && !e.deletedAt && e.endedAt === null,
+    )
+  ) {
+    throw new Error('An active bottle feed is already running for this baby');
+  }
+
+  const atIso = clampAtIso(existing.endedAt, input.at);
+  const now = nowIso();
+  const resumed = TrackingEventSchema.parse({
+    ...existing,
+    endedAt: null,
+    updatedAt: now,
+    updatedByUserId: input.userId,
+  }) as BottleFeedEvent;
+
+  const outboxItem = makeOutboxItem(
+    'event',
+    resumed.id,
+    'upsert',
+    resumed as unknown as Record<string, unknown>,
+    now,
+  );
+
+  const writes: Promise<unknown>[] = [
+    eventsStore.put(resumed),
+    outboxStore.put(outboxItem),
+  ];
+
+  const endedSleeps = buildAutoEndSleepEvents(
+    babyEvents,
+    atIso,
+    now,
+    input.userId,
+  );
+  for (const endedSleep of endedSleeps) {
+    const sleepOutbox = makeOutboxItem(
+      'event',
+      endedSleep.id,
+      'upsert',
+      endedSleep as unknown as Record<string, unknown>,
+      endedSleep.updatedAt,
+    );
+    writes.push(eventsStore.put(endedSleep), outboxStore.put(sleepOutbox));
+  }
+
+  writes.push(tx.done);
+  await Promise.all(writes);
+
+  notifyStoreChange();
+  return resumed;
+}
+
+export async function resumeCompletedBreastFeed(input: {
+  eventId: string;
+  side: BreastSide;
+  userId: string;
+  at?: string;
+}): Promise<BreastFeedEvent> {
+  const db = await getDb();
+  const tx = db.transaction(['events', 'outbox'], 'readwrite');
+  const eventsStore = tx.objectStore('events');
+  const outboxStore = tx.objectStore('outbox');
+
+  const existing = await eventsStore.get(input.eventId);
+  if (!existing || existing.deletedAt) {
+    throw new Error(`Event not found: ${input.eventId}`);
+  }
+  if (existing.type !== 'breast_feed') {
+    throw new Error('Expected breast_feed event');
+  }
+  if (existing.endedAt === null) {
+    throw new Error('Breast feed is already active');
+  }
+
+  const babyEvents = await eventsStore.index('by-babyId').getAll(existing.babyId);
+  if (
+    babyEvents.some(
+      (e) => e.type === 'breast_feed' && !e.deletedAt && e.endedAt === null,
+    )
+  ) {
+    throw new Error('An active breast feed is already running for this baby');
+  }
+
+  const atIso = clampAtIso(existing.endedAt, input.at);
+  const now = nowIso();
+
+  let segments: BreastFeedSegment[];
+  if (existing.payload.segments.length > 0) {
+    const prevEndedAt = existing.endedAt;
+    segments = existing.payload.segments.map((s) =>
+      s.endedAt === null
+        ? { ...s, endedAt: clampAtIso(s.startedAt, prevEndedAt) }
+        : { ...s },
+    );
+  } else {
+    segments = [];
+    let cursorMs = Date.parse(existing.startedAt);
+    if (existing.payload.totalLeftSeconds > 0) {
+      const endMs =
+        cursorMs + Math.round(existing.payload.totalLeftSeconds * 1000);
+      segments.push({
+        side: 'left',
+        startedAt: new Date(cursorMs).toISOString(),
+        endedAt: new Date(endMs).toISOString(),
+      });
+      cursorMs = endMs;
+    }
+    if (existing.payload.totalRightSeconds > 0) {
+      const endMs =
+        cursorMs + Math.round(existing.payload.totalRightSeconds * 1000);
+      segments.push({
+        side: 'right',
+        startedAt: new Date(cursorMs).toISOString(),
+        endedAt: new Date(endMs).toISOString(),
+      });
+    }
+  }
+
+  segments.push({
+    side: input.side,
+    startedAt: atIso,
+    endedAt: null,
+  });
+
+  const totals = sumClosedSegments(segments);
+  const resumed = TrackingEventSchema.parse({
+    ...existing,
+    endedAt: null,
+    updatedAt: now,
+    updatedByUserId: input.userId,
+    payload: {
+      segments,
+      pausedAt: null,
+      totalLeftSeconds: totals.totalLeftSeconds,
+      totalRightSeconds: totals.totalRightSeconds,
+    },
+  }) as BreastFeedEvent;
+
+  const outboxItem = makeOutboxItem(
+    'event',
+    resumed.id,
+    'upsert',
+    resumed as unknown as Record<string, unknown>,
+    now,
+  );
+
+  const writes: Promise<unknown>[] = [
+    eventsStore.put(resumed),
+    outboxStore.put(outboxItem),
+  ];
+
+  const endedSleeps = buildAutoEndSleepEvents(
+    babyEvents,
+    atIso,
+    now,
+    input.userId,
+  );
+  for (const endedSleep of endedSleeps) {
+    const sleepOutbox = makeOutboxItem(
+      'event',
+      endedSleep.id,
+      'upsert',
+      endedSleep as unknown as Record<string, unknown>,
+      endedSleep.updatedAt,
+    );
+    writes.push(eventsStore.put(endedSleep), outboxStore.put(sleepOutbox));
+  }
+
+  writes.push(tx.done);
+  await Promise.all(writes);
+
+  notifyStoreChange();
+  return resumed;
 }
 
 export function computeBreastFeedElapsed(

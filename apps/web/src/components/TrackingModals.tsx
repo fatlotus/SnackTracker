@@ -456,6 +456,8 @@ export function BottleFeedModal({
     target?.payload.milkType ?? 'breastmilk',
   );
   const {
+    initialStartedLocal,
+    initialEndedLocal,
     startedLocal,
     endedLocal,
     durationStr,
@@ -497,11 +499,19 @@ export function BottleFeedModal({
 
     setSaving(true);
     try {
-      const startedAtIso = fromLocalDateTimeInputValue(startedLocal);
-      const endedAtIso = fromLocalDateTimeInputValue(endedLocal);
+      const startedAtIso =
+        target && startedLocal === initialStartedLocal
+          ? target.startedAt
+          : fromLocalDateTimeInputValue(startedLocal);
+      const endedAtIso = finishingActive
+        ? endedLocal === initialEndedLocal
+          ? new Date().toISOString()
+          : fromLocalDateTimeInputValue(endedLocal)
+        : existing?.endedAt && endedLocal === initialEndedLocal
+          ? existing.endedAt
+          : fromLocalDateTimeInputValue(endedLocal);
       if (Date.parse(endedAtIso) < Date.parse(startedAtIso)) {
         setError(t('modals.bottle.endBeforeStart'));
-        setSaving(false);
         return;
       }
 

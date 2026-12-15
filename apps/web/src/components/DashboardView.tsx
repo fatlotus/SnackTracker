@@ -10,6 +10,7 @@ import {
   Droplets,
   GlassWater,
   Milk,
+  Minus,
   Moon,
   Pause,
   Pill,
@@ -30,14 +31,20 @@ import {
   type TrackingEvent,
 } from '@baby-tracker/shared';
 import {
+  adjustActiveTimerStartTime,
+  canAdjustActiveTimerStart,
   computeBreastFeedElapsed,
   deleteEvent,
+  findResumableSessions,
   finishBreastFeed,
   finishSleep,
   finishTummyTime,
   logDiaper,
   pauseBreastFeed,
   resumeBreastFeed,
+  resumeCompletedBottleFeed,
+  resumeCompletedBreastFeed,
+  resumeCompletedSleep,
   startBottleFeed,
   startBreastFeed,
   startPumping,
@@ -61,6 +68,67 @@ import {
   getYesterdayDateKey,
   type VolumeUnit,
 } from './uiUtils.js';
+
+function StartTimeAdjustRow({
+  event,
+  activityLabel,
+  timeZone,
+  nowMs,
+  busy,
+  toneClass,
+  buttonToneClass,
+  onAdjust,
+}: {
+  event: TrackingEvent;
+  activityLabel: string;
+  timeZone: string;
+  nowMs: number;
+  busy: boolean;
+  toneClass: string;
+  buttonToneClass: string;
+  onAdjust: (deltaMinutes: number) => void;
+}) {
+  const { t, formatLocalTime } = useI18n();
+  const canMoveLater = canAdjustActiveTimerStart(event, 1, nowMs);
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-black/5 pt-2 dark:border-white/10">
+      <span className={`text-xs font-medium ${toneClass}`}>
+        {t('dashboard.startedAt', {
+          time: formatLocalTime(event.startedAt, timeZone),
+        })}
+      </span>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onAdjust(-1)}
+          aria-label={t('dashboard.startEarlierAria', {
+            activity: activityLabel,
+          })}
+          title={t('dashboard.startEarlierTitle')}
+          className={`bt-focus-ring inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-0.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${buttonToneClass}`}
+        >
+          <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{t('dashboard.oneMinStep')}</span>
+        </button>
+        <button
+          type="button"
+          disabled={busy || !canMoveLater}
+          onClick={() => onAdjust(1)}
+          aria-label={t('dashboard.startLaterAria', {
+            activity: activityLabel,
+          })}
+          title={t('dashboard.startLaterTitle')}
+          className={`bt-focus-ring inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-0.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${buttonToneClass}`}
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{t('dashboard.oneMinStep')}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export type ModalRequest =
   | { kind: 'breast_manual' }
@@ -141,6 +209,14 @@ export function DashboardView({
   const activePumping = timers.pumping;
   const activeTummyTime = timers.tummyTime;
 
+  const resumable = findResumableSessions(events, nowMs);
+  const resumableBreast = resumable.breastFeed;
+  const resumableBottle = resumable.bottleFeed;
+  const resumableNap =
+    resumable.sleep?.payload.category === 'nap' ? resumable.sleep : null;
+  const resumableNight =
+    resumable.sleep?.payload.category === 'night' ? resumable.sleep : null;
+
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -171,6 +247,16 @@ export function DashboardView({
     } finally {
       setBusyAction(null);
     }
+  }
+
+  function handleAdjustStart(event: TrackingEvent, deltaMinutes: number) {
+    void runAction(`adjust_start:${event.type}:${deltaMinutes}`, () =>
+      adjustActiveTimerStartTime({
+        eventId: event.id,
+        deltaMinutes,
+        userId,
+      }),
+    );
   }
 
   async function handleQuickDiaper(kind: DiaperKind) {
@@ -307,6 +393,16 @@ export function DashboardView({
                       })}
                     </span>
                   </div>
+                  <StartTimeAdjustRow
+                    event={activeBreast}
+                    activityLabel={t('dashboard.breastfeeding')}
+                    timeZone={timeZone}
+                    nowMs={nowMs}
+                    busy={busyAction !== null}
+                    toneClass="text-teal-700/80 dark:text-teal-300/80"
+                    buttonToneClass="border-teal-200 bg-white/80 text-teal-800 enabled:hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-900/50 dark:text-teal-200 dark:enabled:hover:bg-teal-900"
+                    onAdjust={(delta) => handleAdjustStart(activeBreast, delta)}
+                  />
                 </div>
 
                 <div className="grid grid-cols-4 gap-2">
@@ -383,34 +479,50 @@ export function DashboardView({
                 disabled={busyAction !== null}
                 onClick={() =>
                   void runAction('breast_start_left', () =>
-                    startBreastFeed({
-                      babyId,
-                      side: 'left',
-                      userId,
-                      userName,
-                    }),
+                    resumableBreast
+                      ? resumeCompletedBreastFeed({
+                          eventId: resumableBreast.id,
+                          side: 'left',
+                          userId,
+                        })
+                      : startBreastFeed({
+                          babyId,
+                          side: 'left',
+                          userId,
+                          userName,
+                        }),
                   )
                 }
                 className="bt-focus-ring min-h-[48px] rounded-xl bg-teal-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-teal-700 disabled:opacity-60"
               >
-                {t('dashboard.startLeft')}
+                {resumableBreast
+                  ? t('dashboard.resumeLeft')
+                  : t('dashboard.startLeft')}
               </button>
               <button
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() =>
                   void runAction('breast_start_right', () =>
-                    startBreastFeed({
-                      babyId,
-                      side: 'right',
-                      userId,
-                      userName,
-                    }),
+                    resumableBreast
+                      ? resumeCompletedBreastFeed({
+                          eventId: resumableBreast.id,
+                          side: 'right',
+                          userId,
+                        })
+                      : startBreastFeed({
+                          babyId,
+                          side: 'right',
+                          userId,
+                          userName,
+                        }),
                   )
                 }
                 className="bt-focus-ring min-h-[48px] rounded-xl bg-teal-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-teal-700 disabled:opacity-60"
               >
-                {t('dashboard.startRight')}
+                {resumableBreast
+                  ? t('dashboard.resumeRight')
+                  : t('dashboard.startRight')}
               </button>
             </div>
           )}
@@ -457,15 +569,27 @@ export function DashboardView({
 
           {activeBottle ? (
             <div className="space-y-3">
-              <div className="flex items-center justify-between rounded-xl bg-sky-50 p-3 dark:bg-sky-950/60">
-                <span className="text-xs font-semibold uppercase text-sky-700 dark:text-sky-300">
-                  {t('dashboard.bottleInProgress')}
-                </span>
-                <span className="tabular-nums-clock font-mono text-2xl font-bold text-sky-800 dark:text-sky-200">
-                  {formatClock(
-                    Math.max(0, (nowMs - Date.parse(activeBottle.startedAt)) / 1000),
-                  )}
-                </span>
+              <div className="rounded-xl bg-sky-50 p-3 dark:bg-sky-950/60">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase text-sky-700 dark:text-sky-300">
+                    {t('dashboard.bottleInProgress')}
+                  </span>
+                  <span className="tabular-nums-clock font-mono text-2xl font-bold text-sky-800 dark:text-sky-200">
+                    {formatClock(
+                      Math.max(0, (nowMs - Date.parse(activeBottle.startedAt)) / 1000),
+                    )}
+                  </span>
+                </div>
+                <StartTimeAdjustRow
+                  event={activeBottle}
+                  activityLabel={t('dashboard.bottleFeeding')}
+                  timeZone={timeZone}
+                  nowMs={nowMs}
+                  busy={busyAction !== null}
+                  toneClass="text-sky-700/80 dark:text-sky-300/80"
+                  buttonToneClass="border-sky-200 bg-white/80 text-sky-800 enabled:hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-900/50 dark:text-sky-200 dark:enabled:hover:bg-sky-900"
+                  onAdjust={(delta) => handleAdjustStart(activeBottle, delta)}
+                />
               </div>
               <div className="grid grid-cols-4 gap-2">
                 <button
@@ -499,17 +623,24 @@ export function DashboardView({
               disabled={busyAction !== null}
               onClick={() =>
                 void runAction('bottle_start', () =>
-                  startBottleFeed({
-                    babyId,
-                    userId,
-                    userName,
-                    milkType: 'breastmilk',
-                  }),
+                  resumableBottle
+                    ? resumeCompletedBottleFeed({
+                        eventId: resumableBottle.id,
+                        userId,
+                      })
+                    : startBottleFeed({
+                        babyId,
+                        userId,
+                        userName,
+                        milkType: 'breastmilk',
+                      }),
                 )
               }
               className="bt-focus-ring min-h-[48px] w-full rounded-xl bg-sky-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-sky-700 disabled:opacity-60"
             >
-              {t('dashboard.startBottle')}
+              {resumableBottle
+                ? t('dashboard.resumeBottle')
+                : t('dashboard.startBottle')}
             </button>
           )}
         </section>
@@ -553,17 +684,29 @@ export function DashboardView({
 
           {activeSleep ? (
             <div className="space-y-3">
-              <div className="flex items-center justify-between rounded-xl bg-indigo-50 p-3 dark:bg-indigo-950/60">
-                <span className="text-xs font-semibold uppercase text-indigo-700 dark:text-indigo-300">
-                  {activeSleep.payload.category === 'night'
-                    ? t('dashboard.nightSleep')
-                    : t('dashboard.nap')}
-                </span>
-                <span className="tabular-nums-clock font-mono text-2xl font-bold text-indigo-800 dark:text-indigo-200">
-                  {formatClock(
-                    Math.max(0, (nowMs - Date.parse(activeSleep.startedAt)) / 1000),
-                  )}
-                </span>
+              <div className="rounded-xl bg-indigo-50 p-3 dark:bg-indigo-950/60">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase text-indigo-700 dark:text-indigo-300">
+                    {activeSleep.payload.category === 'night'
+                      ? t('dashboard.nightSleep')
+                      : t('dashboard.nap')}
+                  </span>
+                  <span className="tabular-nums-clock font-mono text-2xl font-bold text-indigo-800 dark:text-indigo-200">
+                    {formatClock(
+                      Math.max(0, (nowMs - Date.parse(activeSleep.startedAt)) / 1000),
+                    )}
+                  </span>
+                </div>
+                <StartTimeAdjustRow
+                  event={activeSleep}
+                  activityLabel={t('dashboard.sleep')}
+                  timeZone={timeZone}
+                  nowMs={nowMs}
+                  busy={busyAction !== null}
+                  toneClass="text-indigo-700/80 dark:text-indigo-300/80"
+                  buttonToneClass="border-indigo-200 bg-white/80 text-indigo-800 enabled:hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200 dark:enabled:hover:bg-indigo-900"
+                  onAdjust={(delta) => handleAdjustStart(activeSleep, delta)}
+                />
               </div>
               <div className="grid grid-cols-4 gap-2">
                 <button
@@ -601,36 +744,54 @@ export function DashboardView({
                 disabled={busyAction !== null}
                 onClick={() =>
                   void runAction('sleep_start_nap', () =>
-                    startSleep({
-                      babyId,
-                      category: 'nap',
-                      userId,
-                      userName,
-                    }),
+                    resumableNap
+                      ? resumeCompletedSleep({
+                          eventId: resumableNap.id,
+                          userId,
+                        })
+                      : startSleep({
+                          babyId,
+                          category: 'nap',
+                          userId,
+                          userName,
+                        }),
                   )
                 }
                 className="bt-focus-ring inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-60"
               >
                 <Sun className="h-4 w-4" />
-                <span>{t('dashboard.startNap')}</span>
+                <span>
+                  {resumableNap
+                    ? t('dashboard.resumeNap')
+                    : t('dashboard.startNap')}
+                </span>
               </button>
               <button
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() =>
                   void runAction('sleep_start_night', () =>
-                    startSleep({
-                      babyId,
-                      category: 'night',
-                      userId,
-                      userName,
-                    }),
+                    resumableNight
+                      ? resumeCompletedSleep({
+                          eventId: resumableNight.id,
+                          userId,
+                        })
+                      : startSleep({
+                          babyId,
+                          category: 'night',
+                          userId,
+                          userName,
+                        }),
                   )
                 }
                 className="bt-focus-ring inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-slate-900 disabled:opacity-60 dark:bg-indigo-900 dark:hover:bg-indigo-800"
               >
                 <Moon className="h-4 w-4" />
-                <span>{t('dashboard.startNight')}</span>
+                <span>
+                  {resumableNight
+                    ? t('dashboard.resumeNight')
+                    : t('dashboard.startNight')}
+                </span>
               </button>
             </div>
           )}
@@ -879,6 +1040,16 @@ export function DashboardView({
                     )}
                   </span>
                 </div>
+                <StartTimeAdjustRow
+                  event={activePumping}
+                  activityLabel={t('dashboard.pumping')}
+                  timeZone={timeZone}
+                  nowMs={nowMs}
+                  busy={busyAction !== null}
+                  toneClass="text-purple-700/80 dark:text-purple-300/80"
+                  buttonToneClass="border-purple-200 bg-white/80 text-purple-800 enabled:hover:bg-purple-100 dark:border-purple-800 dark:bg-purple-900/50 dark:text-purple-200 dark:enabled:hover:bg-purple-900"
+                  onAdjust={(delta) => handleAdjustStart(activePumping, delta)}
+                />
               </div>
               <div className="grid grid-cols-4 gap-2">
                 <button
@@ -983,6 +1154,16 @@ export function DashboardView({
                     )}
                   </span>
                 </div>
+                <StartTimeAdjustRow
+                  event={activeTummyTime}
+                  activityLabel={t('dashboard.tummyTime')}
+                  timeZone={timeZone}
+                  nowMs={nowMs}
+                  busy={busyAction !== null}
+                  toneClass="text-orange-700/80 dark:text-orange-300/80"
+                  buttonToneClass="border-orange-200 bg-white/80 text-orange-800 enabled:hover:bg-orange-100 dark:border-orange-800 dark:bg-orange-900/50 dark:text-orange-200 dark:enabled:hover:bg-orange-900"
+                  onAdjust={(delta) => handleAdjustStart(activeTummyTime, delta)}
+                />
               </div>
               <div className="grid grid-cols-4 gap-2">
                 <button

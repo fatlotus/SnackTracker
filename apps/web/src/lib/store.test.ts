@@ -2,11 +2,14 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeDb, DB_NAME, getDb } from './db.js';
 import {
+  adjustActiveTimerStartTime,
+  canAdjustActiveTimerStart,
   computeBreastFeedElapsed,
   createBaby,
   createEvent,
   deleteBaby,
   deleteEvent,
+  findResumableSessions,
   finishBottleFeed,
   finishBreastFeed,
   finishPumping,
@@ -26,7 +29,11 @@ import {
   logTummyTime,
   logVitamin,
   pauseBreastFeed,
+  RESUME_WINDOW_MS,
   resumeBreastFeed,
+  resumeCompletedBottleFeed,
+  resumeCompletedBreastFeed,
+  resumeCompletedSleep,
   startBottleFeed,
   startBreastFeed,
   startPumping,
@@ -872,5 +879,458 @@ describe('store (IndexedDB + atomic outbox + timers)', () => {
     expect(copiedSpitUp.type === 'spit_up' && copiedSpitUp.payload.relatedFeedId).toBe(
       copiedFeed.id,
     );
+  });
+
+  it('adjusts active timer start time by ±1 minute across all 5 timer types, enforces future/segment bounds, and updates outbox', async () => {
+    const baby = await createBaby({
+      name: 'Adjust Baby',
+      dob: '2026-04-01',
+      createdByUserId: USER_ID,
+    });
+
+    const t0 = '2026-05-01T10:10:00.000Z';
+    const t0Ms = Date.parse(t0);
+
+    // 1. Bottle, Tummy Time, Sleep, Pumping ±1m + upper bound clamp
+    // (Start tummy_time before sleep so AUTO_END_SLEEP_TYPES does not auto-end sleep)
+    const bottle = await startBottleFeed({
+      babyId: baby.id,
+      userId: USER_ID,
+      startedAt: t0,
+    });
+    const tummy = await startTummyTime({
+      babyId: baby.id,
+      userId: USER_ID,
+      startedAt: t0,
+    });
+    const sleep = await startSleep({
+      babyId: baby.id,
+      category: 'nap',
+      userId: USER_ID,
+      startedAt: t0,
+    });
+    const pumping = await startPumping({
+      babyId: baby.id,
+      userId: USER_ID,
+      startedAt: t0,
+    });
+
+    // Cannot move +1m when only 30s elapsed
+    expect(canAdjustActiveTimerStart(bottle, 1, t0Ms + 30_000)).toBe(false);
+    expect(canAdjustActiveTimerStart(bottle, -1, t0Ms + 30_000)).toBe(true);
+
+    // Defensive clamp prevents future startedAt when +1m is forced at t0 + 30s
+    const clampedBottle = await adjustActiveTimerStartTime({
+      eventId: bottle.id,
+      deltaMinutes: 1,
+      userId: USER_ID,
+      nowMs: t0Ms + 30_000,
+    });
+    expect(clampedBottle.startedAt).toBe(new Date(t0Ms + 30_000).toISOString());
+
+    // Move -1m on Sleep, Pumping, Tummy Time
+    const earlierSleep = await adjustActiveTimerStartTime({
+      eventId: sleep.id,
+      deltaMinutes: -1,
+      userId: USER_ID,
+      nowMs: t0Ms + 10_000,
+    });
+    expect(earlierSleep.startedAt).toBe('2026-05-01T10:09:00.000Z');
+    expect(canAdjustActiveTimerStart(earlierSleep, 1, t0Ms + 10_000)).toBe(true);
+
+    // Move +1m back to t0
+    const restoredSleep = await adjustActiveTimerStartTime({
+      eventId: sleep.id,
+      deltaMinutes: 1,
+      userId: USER_ID,
+      nowMs: t0Ms + 10_000,
+    });
+    expect(restoredSleep.startedAt).toBe(t0);
+    expect(canAdjustActiveTimerStart(restoredSleep, 1, t0Ms + 10_000)).toBe(false);
+
+    const earlierPump = await adjustActiveTimerStartTime({
+      eventId: pumping.id,
+      deltaMinutes: -1,
+      userId: USER_ID,
+      nowMs: t0Ms + 10_000,
+    });
+    expect(earlierPump.startedAt).toBe('2026-05-01T10:09:00.000Z');
+
+    const earlierTummy = await adjustActiveTimerStartTime({
+      eventId: tummy.id,
+      deltaMinutes: -1,
+      userId: USER_ID,
+      nowMs: t0Ms + 10_000,
+    });
+    expect(earlierTummy.startedAt).toBe('2026-05-01T10:09:00.000Z');
+
+    // Outbox contains upsert mutations for adjusted events
+    const db = await getDb();
+    const outbox = await db.getAll('outbox');
+    const pumpUpserts = outbox.filter(
+      (m) => m.entityId === pumping.id && m.op === 'upsert',
+    );
+    expect(pumpUpserts.length).toBeGreaterThanOrEqual(2);
+    expect(
+      pumpUpserts.some(
+        (m) =>
+          (m.data as { startedAt: string }).startedAt ===
+          '2026-05-01T10:09:00.000Z',
+      ),
+    ).toBe(true);
+
+    // 2. Breast feed multi-segment: shifts event.startedAt AND segments[0].startedAt
+    const bf = await startBreastFeed({
+      babyId: baby.id,
+      side: 'left',
+      userId: USER_ID,
+      startedAt: t0,
+    });
+    const tSwitch = '2026-05-01T10:12:00.000Z'; // 2m left
+    await switchBreastSide({
+      babyId: baby.id,
+      userId: USER_ID,
+      at: tSwitch,
+    });
+
+    const bfEarlier = (await adjustActiveTimerStartTime({
+      eventId: bf.id,
+      deltaMinutes: -1,
+      userId: USER_ID,
+      nowMs: Date.parse('2026-05-01T10:13:00.000Z'),
+    })) as Awaited<ReturnType<typeof startBreastFeed>>;
+
+    expect(bfEarlier.startedAt).toBe('2026-05-01T10:09:00.000Z');
+    expect(bfEarlier.payload.segments[0]?.startedAt).toBe(
+      '2026-05-01T10:09:00.000Z',
+    );
+    expect(bfEarlier.payload.totalLeftSeconds).toBe(180); // 3m instead of 2m
+    expect(
+      computeBreastFeedElapsed(bfEarlier, Date.parse('2026-05-01T10:13:00.000Z')),
+    ).toMatchObject({
+      leftSeconds: 180,
+      rightSeconds: 60,
+      totalSeconds: 240,
+    });
+
+    // Moving +1m three times hits segment[0].endedAt (10:12:00); 4th is blocked
+    await adjustActiveTimerStartTime({
+      eventId: bf.id,
+      deltaMinutes: 1,
+      userId: USER_ID,
+      nowMs: Date.parse('2026-05-01T10:15:00.000Z'),
+    });
+    await adjustActiveTimerStartTime({
+      eventId: bf.id,
+      deltaMinutes: 1,
+      userId: USER_ID,
+      nowMs: Date.parse('2026-05-01T10:15:00.000Z'),
+    });
+    const atSegEnd = (await adjustActiveTimerStartTime({
+      eventId: bf.id,
+      deltaMinutes: 1,
+      userId: USER_ID,
+      nowMs: Date.parse('2026-05-01T10:15:00.000Z'),
+    })) as Awaited<ReturnType<typeof startBreastFeed>>;
+    expect(atSegEnd.startedAt).toBe(tSwitch);
+    expect(atSegEnd.payload.totalLeftSeconds).toBe(0);
+    expect(
+      canAdjustActiveTimerStart(
+        atSegEnd,
+        1,
+        Date.parse('2026-05-01T10:15:00.000Z'),
+      ),
+    ).toBe(false);
+
+    // 3. Rejects finished timers, invalid deltas, and non-timer events
+    await finishTummyTime({
+      babyId: baby.id,
+      userId: USER_ID,
+      at: '2026-05-01T10:15:00.000Z',
+    });
+    await expect(
+      adjustActiveTimerStartTime({
+        eventId: tummy.id,
+        deltaMinutes: -1,
+        userId: USER_ID,
+      }),
+    ).rejects.toThrow(/finished/i);
+
+    const diaper = await logDiaper({
+      babyId: baby.id,
+      kind: 'wet',
+      userId: USER_ID,
+      startedAt: t0,
+    });
+    expect(canAdjustActiveTimerStart(diaper, -1, t0Ms + 120_000)).toBe(false);
+    await expect(
+      adjustActiveTimerStartTime({
+        eventId: diaper.id,
+        deltaMinutes: -1,
+        userId: USER_ID,
+      }),
+    ).rejects.toThrow(/timer/i);
+    await expect(
+      adjustActiveTimerStartTime({
+        eventId: sleep.id,
+        deltaMinutes: 0,
+        userId: USER_ID,
+      }),
+    ).rejects.toThrow(/non-zero/i);
+  });
+
+  it('detects resumable sleep and feed sessions strictly under 3 minutes and ignores deleted, future, or active types', async () => {
+    const baby = await createBaby({
+      name: 'Window Baby',
+      dob: '2026-04-01',
+      createdByUserId: USER_ID,
+    });
+
+    const sleep1 = await logSleep({
+      babyId: baby.id,
+      category: 'nap',
+      userId: USER_ID,
+      startedAt: '2026-05-01T08:00:00.000Z',
+      endedAt: '2026-05-01T08:30:00.000Z',
+    });
+    const sleep2 = await logSleep({
+      babyId: baby.id,
+      category: 'night',
+      userId: USER_ID,
+      startedAt: '2026-05-01T09:00:00.000Z',
+      endedAt: '2026-05-01T09:10:00.000Z',
+    });
+    const bottle = await logBottleFeed({
+      babyId: baby.id,
+      userId: USER_ID,
+      startedAt: '2026-05-01T09:00:00.000Z',
+      endedAt: '2026-05-01T09:10:00.000Z',
+      volumeMl: 90,
+    });
+    const bfStart = await startBreastFeed({
+      babyId: baby.id,
+      side: 'left',
+      userId: USER_ID,
+      startedAt: '2026-05-01T09:05:00.000Z',
+    });
+    const bfDone = await finishBreastFeed({
+      babyId: baby.id,
+      userId: USER_ID,
+      at: '2026-05-01T09:10:00.000Z',
+    });
+
+    const events = await listEventsForBaby(baby.id);
+    const endMs = Date.parse('2026-05-01T09:10:00.000Z');
+
+    // Just before end -> not resumable (future-dated)
+    expect(findResumableSessions(events, endMs - 1)).toEqual({
+      breastFeed: null,
+      bottleFeed: null,
+      sleep: null,
+    });
+
+    // At 0ms and 179,999ms -> all 3 resumable, picking sleep2 (most recent) over sleep1
+    const atZero = findResumableSessions(events, endMs);
+    expect(atZero.sleep?.id).toBe(sleep2.id);
+    expect(atZero.bottleFeed?.id).toBe(bottle.id);
+    expect(atZero.breastFeed?.id).toBe(bfDone.id);
+
+    const atMaxInside = findResumableSessions(
+      events,
+      endMs + RESUME_WINDOW_MS - 1,
+    );
+    expect(atMaxInside.sleep?.id).toBe(sleep2.id);
+    expect(atMaxInside.bottleFeed?.id).toBe(bottle.id);
+    expect(atMaxInside.breastFeed?.id).toBe(bfDone.id);
+
+    // At exact 180,000ms (3:00) -> NOT resumable
+    expect(findResumableSessions(events, endMs + RESUME_WINDOW_MS)).toEqual({
+      breastFeed: null,
+      bottleFeed: null,
+      sleep: null,
+    });
+
+    // Soft-deleting sleep2 falls back to sleep1 (which is > 3m ago so null)
+    await deleteEvent(sleep2.id, USER_ID);
+    const afterDelete = await listEventsForBaby(baby.id);
+    expect(findResumableSessions(afterDelete, endMs).sleep).toBeNull();
+    expect(sleep1.id).toBeTruthy();
+
+    // Active timer suppresses resumability for that type even if completed events exist
+    await startBottleFeed({
+      babyId: baby.id,
+      userId: USER_ID,
+      startedAt: '2026-05-01T09:11:00.000Z',
+    });
+    const withActiveBottle = await listEventsForBaby(baby.id);
+    const resWithActive = findResumableSessions(
+      withActiveBottle,
+      endMs + 90_000,
+    );
+    expect(resWithActive.bottleFeed).toBeNull();
+    expect(resWithActive.breastFeed?.id).toBe(bfStart.id);
+  });
+
+  it('resumes completed sleep, bottle, and breast sessions preserving metadata/id, excluding gap, and auto-ending active sleep', async () => {
+    const twinA = await createBaby({
+      name: 'Resume Twin A',
+      dob: '2026-04-01',
+      createdByUserId: USER_ID,
+    });
+    const twinB = await createBaby({
+      name: 'Resume Twin B',
+      dob: '2026-04-01',
+      createdByUserId: USER_ID,
+    });
+
+    // 1. Sleep resume preserves original ID, startedAt, category, location, notes
+    const sleepA = await logSleep({
+      babyId: twinA.id,
+      category: 'nap',
+      location: 'crib',
+      userId: USER_ID,
+      startedAt: '2026-05-01T10:00:00.000Z',
+      endedAt: '2026-05-01T10:20:00.000Z',
+      notes: 'Swaddled',
+    });
+    const resumedSleepA = await resumeCompletedSleep({
+      eventId: sleepA.id,
+      userId: USER_ID,
+    });
+    expect(resumedSleepA.id).toBe(sleepA.id);
+    expect(resumedSleepA.startedAt).toBe('2026-05-01T10:00:00.000Z');
+    expect(resumedSleepA.endedAt).toBeNull();
+    expect(resumedSleepA.payload).toEqual({ category: 'nap', location: 'crib' });
+    expect(resumedSleepA.notes).toBe('Swaddled');
+    expect((await getActiveTimersForBaby(twinA.id)).sleep?.id).toBe(sleepA.id);
+
+    // Rejects resuming a second sleep while sleepA is active
+    const finishedOtherSleep = await logSleep({
+      babyId: twinA.id,
+      category: 'night',
+      userId: USER_ID,
+      startedAt: '2026-05-01T08:00:00.000Z',
+      endedAt: '2026-05-01T08:30:00.000Z',
+    });
+    await expect(
+      resumeCompletedSleep({ eventId: finishedOtherSleep.id, userId: USER_ID }),
+    ).rejects.toThrow(/already running/i);
+
+    // Twin B active sleep stays isolated when Twin A resumes a bottle
+    const sleepB = await startSleep({
+      babyId: twinB.id,
+      category: 'nap',
+      userId: USER_ID,
+      startedAt: '2026-05-01T10:15:00.000Z',
+    });
+
+    // 2. Bottle resume preserves volumeMl, milkType, notes and auto-ends Twin A active sleep
+    const bottleA = await logBottleFeed({
+      babyId: twinA.id,
+      userId: USER_ID,
+      startedAt: '2026-05-01T09:00:00.000Z',
+      endedAt: '2026-05-01T09:15:00.000Z',
+      volumeMl: 60,
+      milkType: 'formula',
+      notes: 'Half bottle',
+    });
+    // Start a fresh sleep on Twin A before resuming bottleA
+    await finishSleep({
+      babyId: twinA.id,
+      userId: USER_ID,
+      at: '2026-05-01T10:25:00.000Z',
+    });
+    const newSleepA = await startSleep({
+      babyId: twinA.id,
+      category: 'nap',
+      userId: USER_ID,
+      startedAt: '2026-05-01T10:30:00.000Z',
+    });
+    const bottleResumeAt = '2026-05-01T10:32:00.000Z';
+    const resumedBottleA = await resumeCompletedBottleFeed({
+      eventId: bottleA.id,
+      userId: USER_ID,
+      at: bottleResumeAt,
+    });
+    expect(resumedBottleA.id).toBe(bottleA.id);
+    expect(resumedBottleA.startedAt).toBe('2026-05-01T09:00:00.000Z');
+    expect(resumedBottleA.endedAt).toBeNull();
+    expect(resumedBottleA.payload).toEqual({
+      volumeMl: 60,
+      milkType: 'formula',
+    });
+    expect(resumedBottleA.notes).toBe('Half bottle');
+    expect((await getActiveTimersForBaby(twinA.id)).sleep).toBeNull();
+    expect((await getActiveTimersForBaby(twinB.id)).sleep?.id).toBe(sleepB.id);
+    const eventsAfterBottleResume = await listEventsForBaby(twinA.id);
+    expect(
+      eventsAfterBottleResume.find((e) => e.id === newSleepA.id)?.endedAt,
+    ).toBe(bottleResumeAt);
+
+    // 3. Breast feed resume appends new side segment without counting ended gap & auto-ends sleep
+    await startBreastFeed({
+      babyId: twinA.id,
+      side: 'left',
+      userId: USER_ID,
+      startedAt: '2026-05-01T11:00:00.000Z',
+    });
+    const bfDone = await finishBreastFeed({
+      babyId: twinA.id,
+      userId: USER_ID,
+      at: '2026-05-01T11:05:00.000Z', // 300s left
+    });
+    const sleepBeforeBfResume = await startSleep({
+      babyId: twinA.id,
+      category: 'nap',
+      userId: USER_ID,
+      startedAt: '2026-05-01T11:06:00.000Z',
+    });
+    const bfResumeAt = '2026-05-01T11:07:00.000Z'; // 2m gap after 11:05:00
+    const resumedBf = await resumeCompletedBreastFeed({
+      eventId: bfDone.id,
+      side: 'right',
+      userId: USER_ID,
+      at: bfResumeAt,
+    });
+    expect(resumedBf.id).toBe(bfDone.id);
+    expect(resumedBf.endedAt).toBeNull();
+    expect(resumedBf.payload.segments).toEqual([
+      {
+        side: 'left',
+        startedAt: '2026-05-01T11:00:00.000Z',
+        endedAt: '2026-05-01T11:05:00.000Z',
+      },
+      {
+        side: 'right',
+        startedAt: bfResumeAt,
+        endedAt: null,
+      },
+    ]);
+    expect(
+      computeBreastFeedElapsed(
+        resumedBf,
+        Date.parse('2026-05-01T11:08:00.000Z'),
+      ),
+    ).toEqual({
+      leftSeconds: 300,
+      rightSeconds: 60,
+      totalSeconds: 360, // excludes the 120s gap between 11:05 and 11:07
+      activeSide: 'right',
+      isPaused: false,
+    });
+    expect((await getActiveTimersForBaby(twinA.id)).sleep).toBeNull();
+    const eventsAfterBfResume = await listEventsForBaby(twinA.id);
+    expect(
+      eventsAfterBfResume.find((e) => e.id === sleepBeforeBfResume.id)?.endedAt,
+    ).toBe(bfResumeAt);
+
+    // Finish resumed breast feed and verify outbox recorded upserts
+    const finishedResumedBf = await finishBreastFeed({
+      babyId: twinA.id,
+      userId: USER_ID,
+      at: '2026-05-01T11:09:00.000Z',
+    });
+    expect(finishedResumedBf.payload.totalLeftSeconds).toBe(300);
+    expect(finishedResumedBf.payload.totalRightSeconds).toBe(120);
   });
 });

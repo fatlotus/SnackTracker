@@ -29,6 +29,7 @@ import { getCurrentUser, logout } from './lib/auth.js';
 import { useI18n, type TranslationKey } from './lib/i18n.js';
 import {
   deleteEvent,
+  findResumableSessions,
   getActiveTimersForBaby,
   listBabies,
   listBabyMembers,
@@ -235,6 +236,7 @@ export function App() {
       setActiveRole(derivedRole);
       setEvents(evList);
       setTimers(activeTimers);
+      setNowMs(Date.now());
     } else {
       setActiveRole('viewer');
       setEvents([]);
@@ -245,6 +247,7 @@ export function App() {
         pumping: null,
         tummyTime: null,
       });
+      setNowMs(Date.now());
     }
   }, [handleSelectBaby]);
 
@@ -349,7 +352,7 @@ export function App() {
     ? timers
     : { ...timers, pumping: null };
 
-  // Live 1s timer tick when any timer is active; 15s otherwise
+  // Live 1s timer tick when any timer is active or a session is within the 3m resume window; 15s otherwise
   const hasActiveTimer = Boolean(
     visibleTimers.breastFeed ||
       visibleTimers.bottleFeed ||
@@ -357,11 +360,18 @@ export function App() {
       visibleTimers.pumping ||
       visibleTimers.tummyTime,
   );
+  const resumableSessions = findResumableSessions(visibleEvents, nowMs);
+  const hasResumableSession = Boolean(
+    resumableSessions.breastFeed ||
+      resumableSessions.bottleFeed ||
+      resumableSessions.sleep,
+  );
+  const needsFastTick = hasActiveTimer || hasResumableSession;
   useEffect(() => {
-    const intervalMs = hasActiveTimer ? 1000 : 15_000;
+    const intervalMs = needsFastTick ? 1000 : 15_000;
     const id = setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => clearInterval(id);
-  }, [hasActiveTimer]);
+  }, [needsFastTick]);
 
   const handleLogout = useCallback(async () => {
     setActionError(null);
