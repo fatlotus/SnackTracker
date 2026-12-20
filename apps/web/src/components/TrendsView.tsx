@@ -62,6 +62,12 @@ export function TrendsView({
     1,
     ...series.map((d) => d.pumpingVolume),
   );
+  const avgMilkRemovalSeconds =
+    averagesPerDay.breastTotalSeconds + averagesPerDay.pumpingTotalSeconds;
+  const maxMilkRemovalMinutes = Math.max(
+    1,
+    ...series.map((d) => d.breastFeedMinutes + d.pumpingMinutes),
+  );
   const maxTummyMinutes = Math.max(
     1,
     ...series.map((d) => d.tummyTimeMinutes),
@@ -215,6 +221,22 @@ export function TrendsView({
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {t('trends.pumpingSessionsAvg', {
                 count: averagesPerDay.pumpingCount.toFixed(1),
+              })}
+            </p>
+          </div>
+        )}
+        {canAccessPumping && (
+          <div className="bt-card bt-card-pumping p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('trends.avgMilkRemovalDay')}
+            </p>
+            <p className="tabular-nums-clock mt-1 text-xl font-bold text-purple-700 dark:text-purple-300">
+              {formatDurationShort(avgMilkRemovalSeconds)}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('trends.milkRemovalBreakdown', {
+                breast: formatDurationShort(averagesPerDay.breastTotalSeconds),
+                pump: formatDurationShort(averagesPerDay.pumpingTotalSeconds),
               })}
             </p>
           </div>
@@ -394,6 +416,70 @@ export function TrendsView({
           </div>
         </div>
       </div>
+
+      {/* Total Milk Removal Time Chart (Breast + Pumping) */}
+      {canAccessPumping && (
+        <div className="bt-card bt-card-pumping p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">
+              {t('trends.milkRemovalChartTitle')}
+            </h3>
+            <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-xs bg-teal-500" />{' '}
+                {t('trends.breast')}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-xs bg-purple-500" />{' '}
+                {t('trends.pumping')}
+              </span>
+            </div>
+          </div>
+          <div
+            role="img"
+            aria-label={t('trends.milkRemovalChartAria', {
+              days,
+              avg: formatDurationShort(avgMilkRemovalSeconds),
+            })}
+            className="flex h-40 items-end gap-1.5 overflow-x-auto pb-1"
+          >
+            {series.map((d) => {
+              const breastPct =
+                (d.breastFeedMinutes / maxMilkRemovalMinutes) * 100;
+              const pumpingPct =
+                (d.pumpingMinutes / maxMilkRemovalMinutes) * 100;
+              const totalLabel = formatDurationShort(d.milkRemovalMinutes * 60);
+              const breastLabel = formatDurationShort(d.breastFeedMinutes * 60);
+              const pumpingLabel = formatDurationShort(d.pumpingMinutes * 60);
+              return (
+                <div
+                  key={d.dateKey}
+                  className="flex min-w-[20px] flex-1 flex-col items-center gap-1"
+                  title={
+                    locale === 'zh-CN'
+                      ? `${d.dateKey}：共 ${totalLabel}（母乳 ${breastLabel}，吸奶 ${pumpingLabel}）`
+                      : `${d.dateKey}: ${totalLabel} total (Breast ${breastLabel}, Pumping ${pumpingLabel})`
+                  }
+                >
+                  <div className="flex h-28 w-full flex-col justify-end overflow-hidden rounded-t-md bg-slate-100 dark:bg-slate-800">
+                    <div
+                      className="w-full bg-teal-500 transition-all"
+                      style={{ height: `${breastPct}%` }}
+                    />
+                    <div
+                      className="w-full bg-purple-500 transition-all"
+                      style={{ height: `${pumpingPct}%` }}
+                    />
+                  </div>
+                  <span className="tabular-nums-clock text-[10px] text-slate-500 dark:text-slate-400">
+                    {d.shortLabel}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Pumping & Tummy Time Charts */}
       <div

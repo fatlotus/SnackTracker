@@ -129,9 +129,13 @@ test.describe('Pumping & Tummy Time Tracking', () => {
     await expect(editDialog).toBeHidden();
     await expect(page.getByText('Short lift')).toBeVisible();
 
-    // Trends view shows Pumping & Tummy Time averages and charts
+    // Trends view shows Pumping, Milk Removal & Tummy Time averages and charts
     await page.getByRole('button', { name: /Trends/i }).first().click();
     await expect(page.getByText('Avg Pumping / Day')).toBeVisible();
+    await expect(page.getByText('Avg Milk Removal / Day')).toBeVisible();
+    await expect(
+      page.getByText('Total Milk Removal Time (Breast vs Pumping)'),
+    ).toBeVisible();
     await expect(page.getByText('Avg Tummy Time / Day')).toBeVisible();
     await expect(page.getByText('Tummy Time (Minutes / Day)')).toBeVisible();
 

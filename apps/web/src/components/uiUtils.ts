@@ -456,12 +456,15 @@ export interface TrendDayPoint {
   nightHours: number;
   totalSleepHours: number;
   breastFeedCount: number;
+  breastFeedMinutes: number;
   bottleFeedCount: number;
   bottleVolume: number;
   wetDiapers: number;
   poopyDiapers: number;
   pumpingVolume: number;
+  pumpingMinutes: number;
   pumpingCount: number;
+  milkRemovalMinutes: number;
   tummyTimeMinutes: number;
   tummyTimeCount: number;
 }
@@ -487,6 +490,7 @@ export function buildTrendSeries(
       nightHours: Math.round((day.nightSleepSeconds / 3600) * 10) / 10,
       totalSleepHours: Math.round((day.totalSleepSeconds / 3600) * 10) / 10,
       breastFeedCount: day.breastFeedCount,
+      breastFeedMinutes: Math.round((day.breastTotalSeconds / 60) * 10) / 10,
       bottleFeedCount: day.bottleFeedCount,
       bottleVolume:
         unit === 'oz'
@@ -498,7 +502,11 @@ export function buildTrendSeries(
         unit === 'oz'
           ? Math.round(mlToOz(day.pumpingTotalMl) * 10) / 10
           : Math.round(day.pumpingTotalMl),
+      pumpingMinutes: Math.round((day.pumpingTotalSeconds / 60) * 10) / 10,
       pumpingCount: day.pumpingCount,
+      milkRemovalMinutes:
+        Math.round(((day.breastTotalSeconds + day.pumpingTotalSeconds) / 60) * 10) /
+        10,
       tummyTimeMinutes: Math.round((day.tummyTimeTotalSeconds / 60) * 10) / 10,
       tummyTimeCount: day.tummyTimeCount,
     };

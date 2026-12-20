@@ -102,11 +102,13 @@ describe('uiUtils', () => {
     day.nightSleepSeconds = 28800;
     day.totalSleepSeconds = 32400;
     day.breastFeedCount = 5;
+    day.breastTotalSeconds = 2700;
     day.bottleFeedCount = 2;
     day.bottleTotalMl = 240;
     day.wetCount = 6;
     day.poopyCount = 3;
     day.pumpingCount = 2;
+    day.pumpingTotalSeconds = 1200;
     day.pumpingTotalMl = 180;
     day.tummyTimeCount = 3;
     day.tummyTimeTotalSeconds = 900;
@@ -119,12 +121,15 @@ describe('uiUtils', () => {
       nightHours: 8,
       totalSleepHours: 9,
       breastFeedCount: 5,
+      breastFeedMinutes: 45,
       bottleFeedCount: 2,
       bottleVolume: 240,
       wetDiapers: 6,
       poopyDiapers: 3,
       pumpingVolume: 180,
+      pumpingMinutes: 20,
       pumpingCount: 2,
+      milkRemovalMinutes: 65,
       tummyTimeMinutes: 15,
       tummyTimeCount: 3,
     });
@@ -132,6 +137,23 @@ describe('uiUtils', () => {
     const ozSeries = buildTrendSeries([day], 'oz');
     expect(ozSeries[0]?.bottleVolume).toBeCloseTo(8.1, 1);
     expect(ozSeries[0]?.pumpingVolume).toBeCloseTo(6.1, 1);
+  });
+
+  it('computes milkRemovalMinutes from breast and pumping durations only', () => {
+    const emptyDay = createEmptyDailyStats('2026-05-09');
+    const mixedDay = createEmptyDailyStats('2026-05-10');
+    mixedDay.breastTotalSeconds = 615; // 10.25m
+    mixedDay.pumpingTotalSeconds = 915; // 15.25m
+    mixedDay.bottleTotalSeconds = 1800; // 30m (must be excluded)
+
+    const series = buildTrendSeries([emptyDay, mixedDay], 'ml');
+    expect(series[0]?.breastFeedMinutes).toBe(0);
+    expect(series[0]?.pumpingMinutes).toBe(0);
+    expect(series[0]?.milkRemovalMinutes).toBe(0);
+
+    expect(series[1]?.breastFeedMinutes).toBe(10.3);
+    expect(series[1]?.pumpingMinutes).toBe(15.3);
+    expect(series[1]?.milkRemovalMinutes).toBe(25.5);
   });
 
   it('computes duration minutes between local datetime-local values', () => {

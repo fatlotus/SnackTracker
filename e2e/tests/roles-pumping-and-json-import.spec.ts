@@ -189,10 +189,16 @@ test.describe('Roles, Pumping Isolation & JSON Backup Import', () => {
       );
       await expect(caregiverPage.getByText('110 ml')).toHaveCount(0);
 
-      // Trends: NO Avg Pumping / Day KPI, NO Pumping chart
+      // Trends: NO Avg Pumping / Day KPI, NO Milk Removal KPI/chart, NO Pumping chart
       await openTab(caregiverPage, 'Trends');
       await expect(
         caregiverPage.getByText('Avg Pumping / Day'),
+      ).toHaveCount(0);
+      await expect(
+        caregiverPage.getByText('Avg Milk Removal / Day'),
+      ).toHaveCount(0);
+      await expect(
+        caregiverPage.getByText(/Total Milk Removal Time/i),
       ).toHaveCount(0);
       await expect(
         caregiverPage.getByText(/Pumping \(ml \/ Day\)/i),
@@ -252,9 +258,15 @@ test.describe('Roles, Pumping Isolation & JSON Backup Import', () => {
       ).toHaveCount(0);
       await expect(viewerPage.getByText('Parent secret pump')).toHaveCount(0);
 
-      // Trends: zero Pumping UI
+      // Trends: zero Pumping / Milk Removal UI
       await openTab(viewerPage, 'Trends');
       await expect(viewerPage.getByText('Avg Pumping / Day')).toHaveCount(0);
+      await expect(
+        viewerPage.getByText('Avg Milk Removal / Day'),
+      ).toHaveCount(0);
+      await expect(
+        viewerPage.getByText(/Total Milk Removal Time/i),
+      ).toHaveCount(0);
       await expect(
         viewerPage.getByText(/Pumping \(ml \/ Day\)/i),
       ).toHaveCount(0);

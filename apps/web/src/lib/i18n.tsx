@@ -441,6 +441,8 @@ const enUS = {
   'trends.avgSpitUpsDay': 'Avg Spit-Ups / Day',
   'trends.avgPumpingDay': 'Avg Pumping / Day',
   'trends.pumpingSessionsAvg': '{count} sessions/day',
+  'trends.avgMilkRemovalDay': 'Avg Milk Removal / Day',
+  'trends.milkRemovalBreakdown': 'Breast {breast} · Pump {pump}',
   'trends.avgTummyTimeDay': 'Avg Tummy Time / Day',
   'trends.tummyTimeSessionsAvg': '{count} sessions/day',
   'trends.sleepChartTitle': 'Sleep (Hours: Nap vs Night)',
@@ -458,6 +460,10 @@ const enUS = {
   'trends.poopy': 'Poopy',
   'trends.diapersChartAria':
     'Diapers chart for {days} days, average {wet} wet and {poopy} poopy per day',
+  'trends.milkRemovalChartTitle': 'Total Milk Removal Time (Breast vs Pumping)',
+  'trends.pumping': 'Pumping',
+  'trends.milkRemovalChartAria':
+    'Total milk removal time chart for {days} days, average {avg} per day',
   'trends.pumpingChartTitle': 'Pumping ({unit} / Day)',
   'trends.pumpingChartAria':
     'Pumping volume chart for {days} days, average {avg} per day',
@@ -1031,6 +1037,8 @@ const zhCN: Record<TranslationKey, string> = {
   'trends.avgSpitUpsDay': '日均吐奶',
   'trends.avgPumpingDay': '日均吸奶',
   'trends.pumpingSessionsAvg': '日均 {count} 次',
+  'trends.avgMilkRemovalDay': '日均排乳时长',
+  'trends.milkRemovalBreakdown': '母乳 {breast} · 吸奶 {pump}',
   'trends.avgTummyTimeDay': '日均趴卧',
   'trends.tummyTimeSessionsAvg': '日均 {count} 次',
   'trends.sleepChartTitle': '睡眠趋势（小时：小睡 vs 夜睡）',
@@ -1046,6 +1054,9 @@ const zhCN: Record<TranslationKey, string> = {
   'trends.poopy': '便便',
   'trends.diapersChartAria':
     '{days} 天尿布趋势图表，日均 {wet} 次嘘嘘、{poopy} 次便便',
+  'trends.milkRemovalChartTitle': '总排乳时长趋势（母乳 vs 吸奶）',
+  'trends.pumping': '吸奶',
+  'trends.milkRemovalChartAria': '{days} 天总排乳时长图表，日均 {avg}',
   'trends.pumpingChartTitle': '吸奶量趋势（{unit}/天）',
   'trends.pumpingChartAria': '{days} 天吸奶量图表，日均 {avg}',
   'trends.tummyTimeChartTitle': '趴卧练习趋势（分钟/天）',
