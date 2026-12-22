@@ -251,9 +251,16 @@ export const MilkTypeSchema = z.enum([
 ]);
 export type MilkType = z.infer<typeof MilkTypeSchema>;
 
+export const BottlePartialEntrySchema = z.object({
+  volumeMl: z.number().positive().max(2000),
+  loggedAt: isoDateTimeSchema,
+});
+export type BottlePartialEntry = z.infer<typeof BottlePartialEntrySchema>;
+
 export const BottleFeedPayloadSchema = z.object({
   volumeMl: z.number().nonnegative().max(2000).nullable(),
   milkType: MilkTypeSchema.optional(),
+  partials: z.array(BottlePartialEntrySchema).max(50).optional(),
 });
 export type BottleFeedPayload = z.infer<typeof BottleFeedPayloadSchema>;
 

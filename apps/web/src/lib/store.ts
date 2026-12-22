@@ -7,6 +7,7 @@ import {
   type Baby,
   type BabyMember,
   type BottleFeedEvent,
+  type BottlePartialEntry,
   type BreastFeedEvent,
   type BreastFeedSegment,
   type BreastSide,
@@ -1248,6 +1249,7 @@ export async function finishBottleFeed(input: {
   userId: string;
   volumeMl?: number | null;
   milkType?: MilkType;
+  partials?: BottlePartialEntry[] | null;
   at?: string;
   notes?: string | null;
 }): Promise<BottleFeedEvent> {
@@ -1261,21 +1263,164 @@ export async function finishBottleFeed(input: {
       throw new Error('Expected bottle_feed event');
     }
     const endedAt = clampAtIso(existing.startedAt, input.at);
+    const nextVolumeMl =
+      input.volumeMl !== undefined
+        ? input.volumeMl
+        : existing.payload.volumeMl;
+    const nextPartials =
+      input.partials === null
+        ? undefined
+        : input.partials !== undefined
+          ? input.partials.length > 0
+            ? input.partials
+            : undefined
+          : existing.payload.partials &&
+              existing.payload.partials.length > 0 &&
+              nextVolumeMl === existing.payload.volumeMl
+            ? existing.payload.partials
+            : undefined;
     return {
       ...existing,
       endedAt,
       notes: input.notes !== undefined ? input.notes : existing.notes,
       updatedByUserId: input.userId,
       payload: {
-        volumeMl:
-          input.volumeMl !== undefined
-            ? input.volumeMl
-            : existing.payload.volumeMl,
+        volumeMl: nextVolumeMl,
         ...(input.milkType !== undefined
           ? { milkType: input.milkType }
           : existing.payload.milkType !== undefined
             ? { milkType: existing.payload.milkType }
             : {}),
+        ...(nextPartials !== undefined ? { partials: nextPartials } : {}),
+      },
+    };
+  })) as BottleFeedEvent;
+}
+
+export async function addBottlePartial(input: {
+  babyId: string;
+  userId: string;
+  userName?: string | null;
+  volumeMl: number;
+  milkType?: MilkType;
+  at?: string;
+  notes?: string | null;
+}): Promise<BottleFeedEvent> {
+  if (
+    !Number.isFinite(input.volumeMl) ||
+    input.volumeMl <= 0 ||
+    input.volumeMl > 2000
+  ) {
+    throw new Error('Partial bottle volume must be greater than 0 and at most 2000 ml');
+  }
+
+  const addedMl = Math.round(input.volumeMl * 10) / 10;
+  const atIso = input.at ?? nowIso();
+  const active = await getActiveTimersForBaby(input.babyId);
+
+  if (active.bottleFeed) {
+    return (await updateEvent(active.bottleFeed.id, (existing) => {
+      if (existing.type !== 'bottle_feed') {
+        throw new Error('Expected bottle_feed event');
+      }
+      const baseMl = existing.payload.volumeMl ?? 0;
+      const nextVolumeMl = Math.round((baseMl + addedMl) * 10) / 10;
+      if (nextVolumeMl > 2000) {
+        throw new Error('Total bottle volume cannot exceed 2000 ml');
+      }
+      const priorPartials: BottlePartialEntry[] =
+        existing.payload.partials && existing.payload.partials.length > 0
+          ? existing.payload.partials
+          : existing.payload.volumeMl !== null && existing.payload.volumeMl > 0
+            ? [{ volumeMl: existing.payload.volumeMl, loggedAt: existing.updatedAt }]
+            : [];
+      const nextPartials: BottlePartialEntry[] = [
+        ...priorPartials,
+        { volumeMl: addedMl, loggedAt: atIso },
+      ];
+      if (nextPartials.length > 50) {
+        throw new Error('Too many partial bottle entries');
+      }
+      const nextMilkType =
+        input.milkType !== undefined
+          ? input.milkType
+          : existing.payload.milkType;
+      return {
+        ...existing,
+        endedAt: null,
+        notes: input.notes !== undefined ? input.notes : existing.notes,
+        updatedByUserId: input.userId,
+        payload: {
+          volumeMl: nextVolumeMl,
+          ...(nextMilkType !== undefined ? { milkType: nextMilkType } : {}),
+          partials: nextPartials,
+        },
+      };
+    })) as BottleFeedEvent;
+  }
+
+  const now = nowIso();
+  const event: BottleFeedEvent = {
+    id: uuidv4(),
+    babyId: input.babyId,
+    type: 'bottle_feed',
+    startedAt: atIso,
+    endedAt: null,
+    notes: input.notes ?? null,
+    loggedByUserId: input.userId,
+    loggedByName: input.userName ?? null,
+    updatedByUserId: input.userId,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    serverSeq: 0,
+    payload: {
+      volumeMl: addedMl,
+      milkType: input.milkType ?? 'breastmilk',
+      partials: [{ volumeMl: addedMl, loggedAt: atIso }],
+    },
+  };
+
+  return (await putEventAtomic(event, 'upsert')) as BottleFeedEvent;
+}
+
+export async function removeBottlePartial(input: {
+  eventId: string;
+  index: number;
+  userId: string;
+}): Promise<BottleFeedEvent> {
+  return (await updateEvent(input.eventId, (existing) => {
+    if (existing.type !== 'bottle_feed') {
+      throw new Error('Expected bottle_feed event');
+    }
+    const partials = existing.payload.partials;
+    if (!partials || input.index < 0 || input.index >= partials.length) {
+      throw new Error('Partial bottle entry not found');
+    }
+    const remaining = partials.filter((_, i) => i !== input.index);
+    if (remaining.length > 0) {
+      const nextVolumeMl =
+        Math.round(remaining.reduce((sum, p) => sum + p.volumeMl, 0) * 10) / 10;
+      return {
+        ...existing,
+        updatedByUserId: input.userId,
+        payload: {
+          volumeMl: nextVolumeMl,
+          ...(existing.payload.milkType !== undefined
+            ? { milkType: existing.payload.milkType }
+            : {}),
+          partials: remaining,
+        },
+      };
+    }
+    return {
+      ...existing,
+      updatedByUserId: input.userId,
+      payload: {
+        volumeMl: null,
+        ...(existing.payload.milkType !== undefined
+          ? { milkType: existing.payload.milkType }
+          : {}),
       },
     };
   })) as BottleFeedEvent;

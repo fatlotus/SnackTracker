@@ -9,6 +9,7 @@ import {
   Moon,
   Pause,
   Play,
+  Plus,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -25,14 +26,16 @@ import {
   switchBreastSide,
   type ActiveTimersForBaby,
 } from '../lib/store.js';
-import { formatClock } from './uiUtils.js';
+import { formatClock, type VolumeUnit } from './uiUtils.js';
 
 interface ActiveTimersBannerProps {
   babyId: string;
   userId: string;
   timers: ActiveTimersForBaby;
   nowMs: number;
+  volumeUnit: VolumeUnit;
   canAccessPumping?: boolean;
+  onLogBottlePartial: (event: BottleFeedEvent) => void;
   onFinishBottle: (event: BottleFeedEvent) => void;
   onFinishPumping: (event: PumpingEvent) => void;
 }
@@ -42,11 +45,13 @@ export function ActiveTimersBanner({
   userId,
   timers,
   nowMs,
+  volumeUnit,
   canAccessPumping = true,
+  onLogBottlePartial,
   onFinishBottle,
   onFinishPumping,
 }: ActiveTimersBannerProps) {
-  const { t } = useI18n();
+  const { t, formatVolume } = useI18n();
   const [busy, setBusy] = useState(false);
 
   async function runTimerAction(fn: () => Promise<unknown>) {
@@ -164,8 +169,11 @@ export function ActiveTimersBanner({
 
         {bottleFeed && (() => {
           const secs = Math.max(0, (nowMs - Date.parse(bottleFeed.startedAt)) / 1000);
+          const hasVolume =
+            bottleFeed.payload.volumeMl !== null &&
+            bottleFeed.payload.volumeMl > 0;
           return (
-            <div className="bt-card bt-card-bottle flex flex-1 min-w-[240px] items-center justify-between gap-2 px-3 py-2">
+            <div className="bt-card bt-card-bottle flex flex-1 min-w-[240px] flex-wrap items-center justify-between gap-2 px-3 py-2">
               <div className="flex items-center gap-2">
                 <span className="bt-badge-bottle inline-flex h-8 w-8 items-center justify-center rounded-lg">
                   <Milk className="h-4 w-4" />
@@ -176,10 +184,26 @@ export function ActiveTimersBanner({
                   </div>
                   <div className="tabular-nums-clock font-mono text-sm font-bold text-sky-700 dark:text-sky-300">
                     {formatClock(secs)}
+                    {hasVolume && (
+                      <span className="font-sans text-xs font-semibold text-sky-700/90 dark:text-sky-300/90">
+                        {' · '}
+                        {formatVolume(bottleFeed.payload.volumeMl, volumeUnit)}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onLogBottlePartial(bottleFeed)}
+                  aria-label={t('timers.logPartialAria')}
+                  className="bt-focus-ring inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-60 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-900"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('timers.logPartial')}</span>
+                </button>
                 <button
                   type="button"
                   disabled={busy}

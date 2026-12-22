@@ -176,15 +176,25 @@ export function TimelineView({
       }
       case 'bottle_feed': {
         const vol = formatVolume(event.payload.volumeMl, volumeUnit);
+        const partialsBreakdown =
+          event.payload.partials && event.payload.partials.length > 1
+            ? ` (${event.payload.partials
+                .map((p) => formatVolume(p.volumeMl, volumeUnit))
+                .join(' + ')})`
+            : '';
         const milk = event.payload.milkType
           ? ` · ${t(`modals.bottle.milk.${event.payload.milkType}`)}`
           : '';
+        const hasVolume =
+          event.payload.volumeMl !== null && event.payload.volumeMl > 0;
         return {
           title: t('timeline.bottleTitle'),
           detail:
             event.endedAt === null
-              ? t('timeline.activeTimer')
-              : `${vol}${milk}`,
+              ? hasVolume
+                ? `${t('timeline.activeTimer')} · ${vol}${partialsBreakdown}${milk}`
+                : t('timeline.activeTimer')
+              : `${vol}${partialsBreakdown}${milk}`,
           icon: <Milk className="h-4 w-4" />,
           badgeClass: 'bt-badge-bottle',
           cardClass: 'bt-card-bottle',

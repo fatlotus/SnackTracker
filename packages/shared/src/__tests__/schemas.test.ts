@@ -265,6 +265,80 @@ describe('TrackingEventSchema', () => {
     expect(TrackingEventSchema.safeParse(evNegative).success).toBe(false);
   });
 
+  it('validates optional partials array on bottle_feed', () => {
+    const evWithPartials = {
+      ...base,
+      type: 'bottle_feed' as const,
+      payload: {
+        volumeMl: 50,
+        milkType: 'breastmilk' as const,
+        partials: [
+          { volumeMl: 30, loggedAt: TS_1 },
+          { volumeMl: 20, loggedAt: TS_2 },
+        ],
+      },
+    };
+    expect(TrackingEventSchema.safeParse(evWithPartials).success).toBe(true);
+
+    // Partials omitted remains valid
+    const evOmitted = {
+      ...base,
+      type: 'bottle_feed' as const,
+      payload: { volumeMl: 50 },
+    };
+    expect(TrackingEventSchema.safeParse(evOmitted).success).toBe(true);
+
+    // Reject volumeMl <= 0 in partials
+    expect(
+      TrackingEventSchema.safeParse({
+        ...base,
+        type: 'bottle_feed' as const,
+        payload: {
+          volumeMl: 0,
+          partials: [{ volumeMl: 0, loggedAt: TS_1 }],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      TrackingEventSchema.safeParse({
+        ...base,
+        type: 'bottle_feed' as const,
+        payload: {
+          volumeMl: 10,
+          partials: [{ volumeMl: -5, loggedAt: TS_1 }],
+        },
+      }).success,
+    ).toBe(false);
+
+    // Reject volumeMl > 2000 in partials
+    expect(
+      TrackingEventSchema.safeParse({
+        ...base,
+        type: 'bottle_feed' as const,
+        payload: {
+          volumeMl: 2000,
+          partials: [{ volumeMl: 2001, loggedAt: TS_1 }],
+        },
+      }).success,
+    ).toBe(false);
+
+    // Reject > 50 partials
+    const tooMany = Array.from({ length: 51 }, () => ({
+      volumeMl: 10,
+      loggedAt: TS_1,
+    }));
+    expect(
+      TrackingEventSchema.safeParse({
+        ...base,
+        type: 'bottle_feed' as const,
+        payload: {
+          volumeMl: 510,
+          partials: tooMany,
+        },
+      }).success,
+    ).toBe(false);
+  });
+
   it('accepts sleep, diaper, and spit_up events', () => {
     expect(
       TrackingEventSchema.safeParse({

@@ -56,6 +56,7 @@ import {
   BottleFeedModal,
   BreastFeedModal,
   DiaperModal,
+  PartialBottleModal,
   PumpingModal,
   SleepModal,
   SpitUpModal,
@@ -724,7 +725,9 @@ export function App() {
           userId={user.id}
           timers={visibleTimers}
           nowMs={nowMs}
+          volumeUnit={volumeUnit}
           canAccessPumping={canPump}
+          onLogBottlePartial={() => setModal({ kind: 'bottle_partial' })}
           onFinishBottle={(ev) =>
             setModal({ kind: 'bottle_finish', event: ev })
           }
@@ -877,13 +880,23 @@ export function App() {
           onClose={() => setModal(null)}
         />
       )}
+      {modal?.kind === 'bottle_partial' && (
+        <PartialBottleModal
+          babyId={activeBaby.id}
+          userId={user.id}
+          userName={user.displayName}
+          volumeUnit={volumeUnit}
+          activeBottle={visibleTimers.bottleFeed ?? undefined}
+          onClose={() => setModal(null)}
+        />
+      )}
       {modal?.kind === 'bottle_finish' && (
         <BottleFeedModal
           babyId={activeBaby.id}
           userId={user.id}
           userName={user.displayName}
           volumeUnit={volumeUnit}
-          finishingActive={modal.event}
+          finishingActive={visibleTimers.bottleFeed ?? modal.event}
           onClose={() => setModal(null)}
         />
       )}

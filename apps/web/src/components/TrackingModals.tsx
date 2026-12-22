@@ -18,9 +18,10 @@ import type {
   TummyTimeEvent,
   TummyTimeMood,
 } from '@baby-tracker/shared';
-import { X } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import { nowIso, uuidv4 } from '../lib/db.js';
 import {
+  addBottlePartial,
   createEvent,
   finishBottleFeed,
   finishPumping,
@@ -30,6 +31,7 @@ import {
   logSleep,
   logSpitUp,
   logTummyTime,
+  removeBottlePartial,
   updateEvent,
 } from '../lib/store.js';
 import { useI18n } from '../lib/i18n.js';
@@ -445,13 +447,21 @@ export function BottleFeedModal({
   finishingActive?: BottleFeedEvent;
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, formatVolume } = useI18n();
   const target = finishingActive ?? existing;
+  const existingPartials = finishingActive?.payload.partials ?? [];
+  const hasLoggedPartials = Boolean(
+    finishingActive && existingPartials.length > 0,
+  );
+  const partialTotalMl = hasLoggedPartials
+    ? (finishingActive?.payload.volumeMl ?? 0)
+    : 0;
 
   const [unit, setUnit] = useState<VolumeUnit>(volumeUnit);
   const [volumeStr, setVolumeStr] = useState(
     target ? volumeMlToInputString(target.payload.volumeMl, volumeUnit) : '',
   );
+  const [additionalVolumeStr, setAdditionalVolumeStr] = useState('');
   const [milkType, setMilkType] = useState<MilkType>(
     target?.payload.milkType ?? 'breastmilk',
   );
@@ -484,8 +494,29 @@ export function BottleFeedModal({
   function handleUnitToggle(nextUnit: VolumeUnit) {
     if (nextUnit === unit) return;
     const ml = parseVolumeInputToMl(volumeStr, unit);
+    const addMl = parseVolumeInputToMl(additionalVolumeStr, unit);
     setUnit(nextUnit);
     setVolumeStr(volumeMlToInputString(ml, nextUnit));
+    if (additionalVolumeStr.trim() !== '') {
+      setAdditionalVolumeStr(volumeMlToInputString(addMl, nextUnit));
+    }
+  }
+
+  function handleAdditionalVolumeChange(next: string) {
+    setAdditionalVolumeStr(next);
+    if (next.trim() === '') {
+      setVolumeStr(volumeMlToInputString(partialTotalMl, unit));
+      return;
+    }
+    const addMl = parseVolumeInputToMl(next, unit);
+    if (addMl !== null) {
+      setVolumeStr(
+        volumeMlToInputString(
+          Math.round((partialTotalMl + addMl) * 10) / 10,
+          unit,
+        ),
+      );
+    }
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -494,6 +525,21 @@ export function BottleFeedModal({
     const volumeMl = parseVolumeInputToMl(volumeStr, unit);
     if (volumeStr.trim() !== '' && volumeMl === null) {
       setError(t('modals.bottle.invalidVolume'));
+      return;
+    }
+    const additionalMl = hasLoggedPartials
+      ? parseVolumeInputToMl(additionalVolumeStr, unit)
+      : null;
+    if (
+      hasLoggedPartials &&
+      additionalVolumeStr.trim() !== '' &&
+      additionalMl === null
+    ) {
+      setError(t('modals.bottle.invalidVolume'));
+      return;
+    }
+    if (volumeMl !== null && volumeMl > 2000) {
+      setError(t('modals.bottle.partialMaxExceeded'));
       return;
     }
 
@@ -516,11 +562,29 @@ export function BottleFeedModal({
       }
 
       if (finishingActive) {
+        let finalPartials: BottleFeedEvent['payload']['partials'] | null | undefined;
+        if (hasLoggedPartials) {
+          if (
+            additionalMl !== null &&
+            additionalMl > 0 &&
+            volumeMl === Math.round((partialTotalMl + additionalMl) * 10) / 10
+          ) {
+            finalPartials = [
+              ...existingPartials,
+              { volumeMl: additionalMl, loggedAt: endedAtIso },
+            ];
+          } else if (volumeMl === partialTotalMl) {
+            finalPartials = existingPartials;
+          } else {
+            finalPartials = null;
+          }
+        }
         await finishBottleFeed({
           babyId,
           userId,
           volumeMl,
           milkType,
+          partials: finalPartials,
           at: endedAtIso,
           notes: notes.trim() ? notes.trim() : null,
         });
@@ -529,6 +593,10 @@ export function BottleFeedModal({
           if (prev.type !== 'bottle_feed') {
             throw new Error('Expected bottle_feed event');
           }
+          const preservePartials =
+            prev.payload.partials &&
+            prev.payload.partials.length > 0 &&
+            volumeMl === prev.payload.volumeMl;
           return {
             ...prev,
             startedAt: startedAtIso,
@@ -538,6 +606,7 @@ export function BottleFeedModal({
             payload: {
               volumeMl,
               milkType,
+              ...(preservePartials ? { partials: prev.payload.partials } : {}),
             },
           };
         });
@@ -574,10 +643,62 @@ export function BottleFeedModal({
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        {hasLoggedPartials && (
+          <div className="rounded-xl bg-sky-50 px-3 py-2.5 text-sm text-sky-900 dark:bg-sky-950/60 dark:text-sky-200">
+            <div className="font-semibold">
+              {t('modals.bottle.partialLoggedSoFar', {
+                volume: formatVolume(partialTotalMl, unit),
+              })}
+            </div>
+            {existingPartials.length > 1 && (
+              <div className="mt-0.5 text-xs text-sky-700 dark:text-sky-300">
+                {t('modals.bottle.partialsBreakdown', {
+                  breakdown: existingPartials
+                    .map((p) => formatVolume(p.volumeMl, unit))
+                    .join(' + '),
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {hasLoggedPartials && (
+          <div>
+            <label
+              htmlFor="bottle-additional-volume"
+              className="mb-1 block text-sm font-medium"
+            >
+              {t('modals.bottle.additionalVolumeLabel', {
+                unit: t(`common.${unit}`),
+              })}
+            </label>
+            <input
+              id="bottle-additional-volume"
+              type="number"
+              min={0}
+              max={2000}
+              step="any"
+              placeholder={
+                unit === 'oz'
+                  ? t('modals.bottle.additionalPlaceholderOz')
+                  : t('modals.bottle.additionalPlaceholderMl')
+              }
+              value={additionalVolumeStr}
+              onChange={(e) => handleAdditionalVolumeChange(e.target.value)}
+              className="bt-focus-ring min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+        )}
+
         <div>
           <div className="mb-1 flex items-center justify-between">
             <label htmlFor="bottle-volume" className="text-sm font-medium">
-              {t('modals.bottle.volumeLabel', { unit: t(`common.${unit}`) })}
+              {t(
+                hasLoggedPartials
+                  ? 'modals.bottle.totalVolumeLabel'
+                  : 'modals.bottle.volumeLabel',
+                { unit: t(`common.${unit}`) },
+              )}
             </label>
             <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs dark:bg-slate-800">
               {(['ml', 'oz'] as const).map((u) => (
@@ -609,7 +730,12 @@ export function BottleFeedModal({
                 : t('modals.bottle.volumePlaceholderMl')
             }
             value={volumeStr}
-            onChange={(e) => setVolumeStr(e.target.value)}
+            onChange={(e) => {
+              setVolumeStr(e.target.value);
+              if (hasLoggedPartials) {
+                setAdditionalVolumeStr('');
+              }
+            }}
             className="bt-focus-ring min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
           />
         </div>
@@ -698,6 +824,270 @@ export function BottleFeedModal({
             className="bt-focus-ring min-h-[44px] rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
           >
             {saving ? t('common.saving') : t('modals.bottle.saveBottle')}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+// ============================================================================
+// Partial Bottle Modal (Incremental Logging)
+// ============================================================================
+
+const PARTIAL_PRESETS_ML = [15, 30, 45, 60] as const;
+const PARTIAL_PRESETS_OZ = [0.5, 1, 1.5, 2] as const;
+
+export function PartialBottleModal({
+  babyId,
+  userId,
+  userName,
+  volumeUnit,
+  activeBottle,
+  onClose,
+}: {
+  babyId: string;
+  userId: string;
+  userName: string | null;
+  volumeUnit: VolumeUnit;
+  activeBottle?: BottleFeedEvent;
+  onClose: () => void;
+}) {
+  const { t, formatLocalTime, formatVolume } = useI18n();
+  const timeZone = getLocalTimeZone();
+
+  const [unit, setUnit] = useState<VolumeUnit>(volumeUnit);
+  const [volumeStr, setVolumeStr] = useState('');
+  const [milkType, setMilkType] = useState<MilkType>(
+    activeBottle?.payload.milkType ?? 'breastmilk',
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [removingIndex, setRemovingIndex] = useState<number | null>(null);
+
+  const currentMl = activeBottle?.payload.volumeMl ?? 0;
+  const partials = activeBottle?.payload.partials ?? [];
+  const addedMl = parseVolumeInputToMl(volumeStr, unit);
+  const hasValidAdded = addedMl !== null && addedMl > 0;
+  const nextTotalMl = hasValidAdded
+    ? Math.round((currentMl + addedMl) * 10) / 10
+    : currentMl;
+  const presets = unit === 'oz' ? PARTIAL_PRESETS_OZ : PARTIAL_PRESETS_ML;
+
+  function handleUnitToggle(nextUnit: VolumeUnit) {
+    if (nextUnit === unit) return;
+    const ml = parseVolumeInputToMl(volumeStr, unit);
+    setUnit(nextUnit);
+    setVolumeStr(volumeMlToInputString(ml, nextUnit));
+  }
+
+  async function handleRemovePartial(index: number) {
+    if (!activeBottle || removingIndex !== null || saving) return;
+    setError(null);
+    setRemovingIndex(index);
+    try {
+      await removeBottlePartial({
+        eventId: activeBottle.id,
+        index,
+        userId,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('modals.bottle.partialRemoveFailed'),
+      );
+    } finally {
+      setRemovingIndex(null);
+    }
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const parsedMl = parseVolumeInputToMl(volumeStr, unit);
+    if (parsedMl === null || parsedMl <= 0) {
+      setError(t('modals.bottle.partialInvalidVolume'));
+      return;
+    }
+    if (currentMl + parsedMl > 2000) {
+      setError(t('modals.bottle.partialMaxExceeded'));
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await addBottlePartial({
+        babyId,
+        userId,
+        userName,
+        volumeMl: parsedMl,
+        milkType,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('modals.bottle.saveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ModalShell
+      title={t('modals.bottle.partialTitle')}
+      accentClass="bt-card-bottle"
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {activeBottle && activeBottle.payload.volumeMl !== null && currentMl > 0 && (
+          <div className="rounded-xl bg-sky-50 p-3 dark:bg-sky-950/60">
+            <div className="text-sm font-semibold text-sky-900 dark:text-sky-200">
+              {t('modals.bottle.partialLoggedSoFar', {
+                volume: formatVolume(currentMl, unit),
+              })}
+            </div>
+            {partials.length > 0 && (
+              <ul className="mt-2 divide-y divide-sky-200/70 dark:divide-sky-900/70">
+                {partials.map((entry, index) => {
+                  const formatted = formatVolume(entry.volumeMl, unit);
+                  return (
+                    <li
+                      key={`${entry.loggedAt}-${index}`}
+                      className="flex items-center justify-between gap-2 py-1 text-xs text-sky-800 dark:text-sky-200"
+                    >
+                      <span>
+                        <span className="font-semibold">{formatted}</span>
+                        {' · '}
+                        <span className="text-sky-700/80 dark:text-sky-300/80">
+                          {formatLocalTime(entry.loggedAt, timeZone)}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={removingIndex !== null || saving}
+                        onClick={() => void handleRemovePartial(index)}
+                        aria-label={t('modals.bottle.removePartialAria', {
+                          volume: formatted,
+                        })}
+                        className="bt-focus-ring inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-4 gap-2">
+          {presets.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => setVolumeStr(String(preset))}
+              className="bt-focus-ring min-h-[44px] rounded-xl border border-sky-200 bg-sky-50 px-2 text-xs font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-900"
+            >
+              +{preset} {t(`common.${unit}`)}
+            </button>
+          ))}
+        </div>
+
+        <div>
+          <div className="mb-1 flex items-center justify-between">
+            <label htmlFor="bottle-partial-volume" className="text-sm font-medium">
+              {t('modals.bottle.partialVolumeLabel', {
+                unit: t(`common.${unit}`),
+              })}
+            </label>
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs dark:bg-slate-800">
+              {(['ml', 'oz'] as const).map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  aria-pressed={unit === u}
+                  onClick={() => handleUnitToggle(u)}
+                  className={`bt-focus-ring min-h-[44px] min-w-[44px] rounded-md px-2.5 py-1 font-medium ${
+                    unit === u
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {t(`common.${u}`)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <input
+            id="bottle-partial-volume"
+            type="number"
+            min={0}
+            max={2000}
+            step="any"
+            placeholder={
+              unit === 'oz'
+                ? t('modals.bottle.partialPlaceholderOz')
+                : t('modals.bottle.partialPlaceholderMl')
+            }
+            value={volumeStr}
+            onChange={(e) => setVolumeStr(e.target.value)}
+            className="bt-focus-ring min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+          />
+          {hasValidAdded && (
+            <p className="mt-1.5 text-xs font-medium text-sky-700 dark:text-sky-300">
+              {currentMl > 0
+                ? t('modals.bottle.partialNewTotal', {
+                    total: formatVolume(nextTotalMl, unit),
+                    current: formatVolume(currentMl, unit),
+                    added: formatVolume(addedMl, unit),
+                  })
+                : !activeBottle
+                  ? t('modals.bottle.partialStartsBottle', {
+                      volume: formatVolume(addedMl, unit),
+                    })
+                  : null}
+            </p>
+          )}
+        </div>
+
+        <div>
+          <label
+            htmlFor="bottle-partial-milk-type"
+            className="mb-1 block text-sm font-medium"
+          >
+            {t('modals.bottle.milkType')}
+          </label>
+          <select
+            id="bottle-partial-milk-type"
+            value={milkType}
+            onChange={(e) => setMilkType(e.target.value as MilkType)}
+            className="bt-focus-ring min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+          >
+            {MILK_TYPE_VALUES.map((m) => (
+              <option key={m} value={m}>
+                {t(`modals.bottle.milk.${m}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="bt-focus-ring min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium dark:border-slate-700"
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={saving || removingIndex !== null}
+            className="bt-focus-ring min-h-[44px] rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
+          >
+            {saving ? t('common.saving') : t('modals.bottle.addPartial')}
           </button>
         </div>
       </form>

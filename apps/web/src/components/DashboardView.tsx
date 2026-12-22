@@ -133,6 +133,7 @@ function StartTimeAdjustRow({
 export type ModalRequest =
   | { kind: 'breast_manual' }
   | { kind: 'bottle_manual' }
+  | { kind: 'bottle_partial' }
   | { kind: 'bottle_finish'; event: BottleFeedEvent }
   | { kind: 'sleep_manual' }
   | { kind: 'diaper_details' }
@@ -580,6 +581,29 @@ export function DashboardView({
                     )}
                   </span>
                 </div>
+                {activeBottle.payload.volumeMl !== null &&
+                  activeBottle.payload.volumeMl > 0 && (
+                    <div className="mt-1.5 text-xs font-medium text-sky-800 dark:text-sky-200">
+                      <span>
+                        {t('dashboard.bottleLoggedSoFar', {
+                          volume: formatVolume(
+                            activeBottle.payload.volumeMl,
+                            volumeUnit,
+                          ),
+                        })}
+                      </span>
+                      {activeBottle.payload.partials &&
+                        activeBottle.payload.partials.length > 1 && (
+                          <span className="ml-1 text-sky-700/80 dark:text-sky-300/80">
+                            (
+                            {activeBottle.payload.partials
+                              .map((p) => formatVolume(p.volumeMl, volumeUnit))
+                              .join(' + ')}
+                            )
+                          </span>
+                        )}
+                    </div>
+                  )}
                 <StartTimeAdjustRow
                   event={activeBottle}
                   activityLabel={t('dashboard.bottleFeeding')}
@@ -591,6 +615,15 @@ export function DashboardView({
                   onAdjust={(delta) => handleAdjustStart(activeBottle, delta)}
                 />
               </div>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => onOpenModal({ kind: 'bottle_partial' })}
+                className="bt-focus-ring inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 text-sm font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-60 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-900"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>{t('dashboard.logPartial')}</span>
+              </button>
               <div className="grid grid-cols-4 gap-2">
                 <button
                   type="button"
@@ -618,30 +651,41 @@ export function DashboardView({
               </div>
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={busyAction !== null}
-              onClick={() =>
-                void runAction('bottle_start', () =>
-                  resumableBottle
-                    ? resumeCompletedBottleFeed({
-                        eventId: resumableBottle.id,
-                        userId,
-                      })
-                    : startBottleFeed({
-                        babyId,
-                        userId,
-                        userName,
-                        milkType: 'breastmilk',
-                      }),
-                )
-              }
-              className="bt-focus-ring min-h-[48px] w-full rounded-xl bg-sky-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-sky-700 disabled:opacity-60"
-            >
-              {resumableBottle
-                ? t('dashboard.resumeBottle')
-                : t('dashboard.startBottle')}
-            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() =>
+                  void runAction('bottle_start', () =>
+                    resumableBottle
+                      ? resumeCompletedBottleFeed({
+                          eventId: resumableBottle.id,
+                          userId,
+                        })
+                      : startBottleFeed({
+                          babyId,
+                          userId,
+                          userName,
+                          milkType: 'breastmilk',
+                        }),
+                  )
+                }
+                className="bt-focus-ring min-h-[48px] rounded-xl bg-sky-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-sky-700 disabled:opacity-60"
+              >
+                {resumableBottle
+                  ? t('dashboard.resumeBottle')
+                  : t('dashboard.startBottle')}
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => onOpenModal({ kind: 'bottle_partial' })}
+                className="bt-focus-ring inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-60 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-900"
+              >
+                <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{t('dashboard.logPartial')}</span>
+              </button>
+            </div>
           )}
         </section>
 

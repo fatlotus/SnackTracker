@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeDb, DB_NAME, getDb } from './db.js';
 import {
+  addBottlePartial,
   adjustActiveTimerStartTime,
   canAdjustActiveTimerStart,
   computeBreastFeedElapsed,
@@ -29,6 +30,7 @@ import {
   logTummyTime,
   logVitamin,
   pauseBreastFeed,
+  removeBottlePartial,
   RESUME_WINDOW_MS,
   resumeBreastFeed,
   resumeCompletedBottleFeed,
@@ -1332,5 +1334,191 @@ describe('store (IndexedDB + atomic outbox + timers)', () => {
     });
     expect(finishedResumedBf.payload.totalLeftSeconds).toBe(300);
     expect(finishedResumedBf.payload.totalRightSeconds).toBe(120);
+  });
+
+  it('supports logging, removing, and finishing partial bottle amounts', async () => {
+    const baby = await createBaby({
+      name: 'PartialBaby',
+      dob: '2026-04-01',
+      createdByUserId: USER_ID,
+    });
+
+    // 1. Validation rejects <= 0 and > 2000
+    await expect(
+      addBottlePartial({ babyId: baby.id, userId: USER_ID, volumeMl: 0 }),
+    ).rejects.toThrow(/greater than 0/i);
+    await expect(
+      addBottlePartial({ babyId: baby.id, userId: USER_ID, volumeMl: -10 }),
+    ).rejects.toThrow(/greater than 0/i);
+    await expect(
+      addBottlePartial({ babyId: baby.id, userId: USER_ID, volumeMl: 2001 }),
+    ).rejects.toThrow(/2000/);
+
+    // 2. addBottlePartial when idle starts active bottle, auto-ends sleep, writes outbox
+    await startSleep({
+      babyId: baby.id,
+      category: 'nap',
+      userId: USER_ID,
+      startedAt: '2026-05-02T08:00:00.000Z',
+    });
+    const firstPartial = await addBottlePartial({
+      babyId: baby.id,
+      userId: USER_ID,
+      userName: 'Parent',
+      volumeMl: 30,
+      milkType: 'formula',
+      at: '2026-05-02T08:15:00.000Z',
+    });
+    expect(firstPartial.endedAt).toBeNull();
+    expect(firstPartial.startedAt).toBe('2026-05-02T08:15:00.000Z');
+    expect(firstPartial.payload).toEqual({
+      volumeMl: 30,
+      milkType: 'formula',
+      partials: [{ volumeMl: 30, loggedAt: '2026-05-02T08:15:00.000Z' }],
+    });
+    expect((await getActiveTimersForBaby(baby.id)).sleep).toBeNull();
+
+    const db = await getDb();
+    const outboxAfterFirst = await db.getAll('outbox');
+    expect(
+      outboxAfterFirst.some(
+        (m) => m.entityId === firstPartial.id && m.op === 'upsert',
+      ),
+    ).toBe(true);
+
+    // 3. addBottlePartial when active accumulates volumeMl and keeps endedAt: null
+    const secondPartial = await addBottlePartial({
+      babyId: baby.id,
+      userId: USER_ID,
+      volumeMl: 20,
+      at: '2026-05-02T08:20:00.000Z',
+    });
+    expect(secondPartial.id).toBe(firstPartial.id);
+    expect(secondPartial.endedAt).toBeNull();
+    expect(secondPartial.payload).toEqual({
+      volumeMl: 50,
+      milkType: 'formula',
+      partials: [
+        { volumeMl: 30, loggedAt: '2026-05-02T08:15:00.000Z' },
+        { volumeMl: 20, loggedAt: '2026-05-02T08:20:00.000Z' },
+      ],
+    });
+
+    // Cumulative > 2000 rejected
+    await expect(
+      addBottlePartial({
+        babyId: baby.id,
+        userId: USER_ID,
+        volumeMl: 1960,
+        at: '2026-05-02T08:21:00.000Z',
+      }),
+    ).rejects.toThrow(/2000/);
+
+    // 4. removeBottlePartial recomputes total
+    const afterRemoveOne = await removeBottlePartial({
+      eventId: firstPartial.id,
+      index: 1,
+      userId: USER_ID,
+    });
+    expect(afterRemoveOne.payload).toEqual({
+      volumeMl: 30,
+      milkType: 'formula',
+      partials: [{ volumeMl: 30, loggedAt: '2026-05-02T08:15:00.000Z' }],
+    });
+
+    // Removing last partial resets volumeMl to null and omits partials
+    const afterRemoveLast = await removeBottlePartial({
+      eventId: firstPartial.id,
+      index: 0,
+      userId: USER_ID,
+    });
+    expect(afterRemoveLast.payload).toEqual({
+      volumeMl: null,
+      milkType: 'formula',
+    });
+    expect('partials' in afterRemoveLast.payload).toBe(false);
+
+    // 5. finishBottleFeed preserves, appends, and clears partials
+    await addBottlePartial({
+      babyId: baby.id,
+      userId: USER_ID,
+      volumeMl: 30,
+      at: '2026-05-02T08:22:00.000Z',
+    });
+    const finishedPreserved = await finishBottleFeed({
+      babyId: baby.id,
+      userId: USER_ID,
+      at: '2026-05-02T08:25:00.000Z',
+    });
+    expect(finishedPreserved.payload.volumeMl).toBe(30);
+    expect(finishedPreserved.payload.partials).toEqual([
+      { volumeMl: 30, loggedAt: '2026-05-02T08:22:00.000Z' },
+    ]);
+
+    // Resume completed non-partial bottle -> addBottlePartial seeds prior volumeMl
+    const nonPartial = await logBottleFeed({
+      babyId: baby.id,
+      userId: USER_ID,
+      startedAt: '2026-05-02T09:00:00.000Z',
+      endedAt: '2026-05-02T09:10:00.000Z',
+      volumeMl: 60,
+      milkType: 'breastmilk',
+    });
+    await resumeCompletedBottleFeed({
+      eventId: nonPartial.id,
+      userId: USER_ID,
+      at: '2026-05-02T09:11:00.000Z',
+    });
+    const afterSeededPartial = await addBottlePartial({
+      babyId: baby.id,
+      userId: USER_ID,
+      volumeMl: 15,
+      at: '2026-05-02T09:12:00.000Z',
+    });
+    expect(afterSeededPartial.payload.volumeMl).toBe(75);
+    expect(afterSeededPartial.payload.partials).toHaveLength(2);
+    expect(afterSeededPartial.payload.partials?.[0]?.volumeMl).toBe(60);
+    expect(afterSeededPartial.payload.partials?.[1]).toEqual({
+      volumeMl: 15,
+      loggedAt: '2026-05-02T09:12:00.000Z',
+    });
+
+    // Removing the newly added partial restores prior 60 ml
+    const restoredPrior = await removeBottlePartial({
+      eventId: nonPartial.id,
+      index: 1,
+      userId: USER_ID,
+    });
+    expect(restoredPrior.payload.volumeMl).toBe(60);
+
+    // Finish with explicit partials appended
+    const finishedAppended = await finishBottleFeed({
+      babyId: baby.id,
+      userId: USER_ID,
+      volumeMl: 85,
+      partials: [
+        ...(restoredPrior.payload.partials ?? []),
+        { volumeMl: 25, loggedAt: '2026-05-02T09:15:00.000Z' },
+      ],
+      at: '2026-05-02T09:15:00.000Z',
+    });
+    expect(finishedAppended.payload.volumeMl).toBe(85);
+    expect(finishedAppended.payload.partials).toHaveLength(2);
+
+    // Finish with manual volume override clears partials
+    await resumeCompletedBottleFeed({
+      eventId: nonPartial.id,
+      userId: USER_ID,
+      at: '2026-05-02T09:16:00.000Z',
+    });
+    const finishedCleared = await finishBottleFeed({
+      babyId: baby.id,
+      userId: USER_ID,
+      volumeMl: 100,
+      partials: null,
+      at: '2026-05-02T09:18:00.000Z',
+    });
+    expect(finishedCleared.payload.volumeMl).toBe(100);
+    expect('partials' in finishedCleared.payload).toBe(false);
   });
 });

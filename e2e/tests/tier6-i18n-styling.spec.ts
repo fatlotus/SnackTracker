@@ -104,11 +104,12 @@ test.describe('Tier 6: i18n (en-US / zh-CN) & Distinctive Modern Styling', () =>
         .getByRole('region', { name: '奶瓶喂养' })
         .getByRole('button', { name: '记录' })
         .click();
+      const zhBottleDialog = page.getByRole('dialog', { name: '记录奶瓶喂养' });
       await expect(
-        page.getByRole('heading', { name: '记录奶瓶喂养' }),
+        zhBottleDialog.getByRole('heading', { name: '记录奶瓶喂养' }),
       ).toBeVisible();
-      await expect(page.getByText(/奶量/)).toBeVisible();
-      await page.getByRole('button', { name: '关闭弹窗' }).click();
+      await expect(zhBottleDialog.getByText(/奶量/)).toBeVisible();
+      await zhBottleDialog.getByRole('button', { name: '关闭弹窗' }).click();
 
       // Timeline in Chinese
       await page.getByRole('button', { name: '时间线' }).first().click();
