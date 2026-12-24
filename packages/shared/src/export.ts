@@ -85,6 +85,7 @@ const EVENTS_CSV_HEADERS = [
   'pumpingLeftMl',
   'pumpingRightMl',
   'tummyTimeMood',
+  'readingBookTitle',
   'notes',
   'loggedBy',
 ] as const;
@@ -110,6 +111,7 @@ const EVENTS_CSV_HEADERS_NO_PUMPING = [
   'spitUpSeverity',
   'relatedFeedId',
   'tummyTimeMood',
+  'readingBookTitle',
   'notes',
   'loggedBy',
 ] as const;
@@ -181,6 +183,7 @@ export function exportEventsToCsv(
     let pumpingLeftMl: string | number = '';
     let pumpingRightMl: string | number = '';
     let tummyTimeMood = '';
+    let readingBookTitle = '';
 
     switch (event.type) {
       case 'breast_feed':
@@ -226,6 +229,9 @@ export function exportEventsToCsv(
       case 'tummy_time':
         tummyTimeMood = event.payload.mood ?? '';
         break;
+      case 'reading':
+        readingBookTitle = event.payload.bookTitle ?? '';
+        break;
     }
 
     const rowCells: (string | number | boolean | null | undefined)[] = [
@@ -254,6 +260,7 @@ export function exportEventsToCsv(
     }
     rowCells.push(
       tummyTimeMood,
+      readingBookTitle,
       event.notes ?? '',
       event.loggedByName ?? event.loggedByUserId,
     );
@@ -287,6 +294,8 @@ const DAILY_STATS_CSV_HEADERS = [
   'pumpingTotalMl',
   'tummyTimeSessions',
   'tummyTimeMinutes',
+  'readingSessions',
+  'readingMinutes',
 ] as const;
 
 const DAILY_STATS_CSV_HEADERS_NO_PUMPING = [
@@ -309,6 +318,8 @@ const DAILY_STATS_CSV_HEADERS_NO_PUMPING = [
   'vitaminGiven',
   'tummyTimeSessions',
   'tummyTimeMinutes',
+  'readingSessions',
+  'readingMinutes',
 ] as const;
 
 export interface ExportDailyStatsCsvOptions {
@@ -366,6 +377,8 @@ export function exportDailyStatsToCsv(
     rowCells.push(
       day.tummyTimeCount,
       roundMinutes(day.tummyTimeTotalSeconds),
+      day.readingCount,
+      roundMinutes(day.readingTotalSeconds),
     );
     lines.push(formatCsvRow(rowCells));
   }
@@ -672,6 +685,7 @@ export function generatePediatricianSummary(
         ]
       : []),
     `Tummy Time: ${formatHoursMinutes(totals.tummyTimeTotalSeconds)} total (${formatHoursMinutes(averagesPerDay.tummyTimeTotalSeconds)}/day avg; ${totals.tummyTimeCount} sessions)`,
+    `Reading Aloud: ${formatHoursMinutes(totals.readingTotalSeconds)} total (${formatHoursMinutes(averagesPerDay.readingTotalSeconds)}/day avg; ${totals.readingCount} sessions)`,
   ];
 
   for (const row of summaryRows) {
@@ -685,7 +699,7 @@ export function generatePediatricianSummary(
     const pumpingSegment = includePumping
       ? `, Pumping ${day.pumpingCount} (${Math.round(day.pumpingTotalMl)} ml)`
       : '';
-    const dayLine = `${day.dateKey}: Sleep ${formatHoursMinutes(day.totalSleepSeconds)}, Feeds ${day.totalFeedCount} (Breast ${formatHoursMinutes(day.breastTotalSeconds)}, Bottle ${Math.round(day.bottleTotalMl)} ml), Diapers ${day.wetCount}W/${day.poopyCount}P, Spit-ups ${day.spitUpCount}, Vitamins ${day.vitaminGiven ? 'Yes' : 'No'}${pumpingSegment}, Tummy Time ${formatHoursMinutes(day.tummyTimeTotalSeconds)} (${day.tummyTimeCount})`;
+    const dayLine = `${day.dateKey}: Sleep ${formatHoursMinutes(day.totalSleepSeconds)}, Feeds ${day.totalFeedCount} (Breast ${formatHoursMinutes(day.breastTotalSeconds)}, Bottle ${Math.round(day.bottleTotalMl)} ml), Diapers ${day.wetCount}W/${day.poopyCount}P, Spit-ups ${day.spitUpCount}, Vitamins ${day.vitaminGiven ? 'Yes' : 'No'}${pumpingSegment}, Tummy Time ${formatHoursMinutes(day.tummyTimeTotalSeconds)} (${day.tummyTimeCount}), Reading Aloud ${formatHoursMinutes(day.readingTotalSeconds)} (${day.readingCount})`;
     lines.push(isMd ? `- ${dayLine}` : `  ${dayLine}`);
   }
 

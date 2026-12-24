@@ -266,6 +266,7 @@ test.describe('Tier 6: i18n (en-US / zh-CN) & Distinctive Modern Styling', () =>
       '1-Tap Diaper Log',
       'Pumping',
       'Tummy Time',
+      'Reading Aloud',
     ]) {
       const card = page.getByRole('region', { name: regionName });
       await expect(
@@ -293,6 +294,11 @@ test.describe('Tier 6: i18n (en-US / zh-CN) & Distinctive Modern Styling', () =>
       page
         .getByRole('region', { name: 'Tummy Time' })
         .getByRole('button', { name: 'Start Tummy Time', exact: true }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByRole('region', { name: 'Reading Aloud' })
+        .getByRole('button', { name: 'Start Reading', exact: true }),
     ).toBeVisible();
     await expect(
       page

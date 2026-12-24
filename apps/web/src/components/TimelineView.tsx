@@ -8,6 +8,7 @@ import {
 import {
   Activity,
   Baby as BabyIcon,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Droplets,
@@ -43,7 +44,8 @@ type TimelineFilter =
   | 'spit_up'
   | 'vitamin'
   | 'pumping'
-  | 'tummy_time';
+  | 'tummy_time'
+  | 'reading';
 
 interface TimelineViewProps {
   events: TrackingEvent[];
@@ -126,6 +128,7 @@ export function TimelineView({
     if (activeFilter === 'spit_up') return e.type === 'spit_up';
     if (activeFilter === 'pumping') return canAccessPumping && e.type === 'pumping';
     if (activeFilter === 'tummy_time') return e.type === 'tummy_time';
+    if (activeFilter === 'reading') return e.type === 'reading';
     return e.type === 'vitamin';
   });
 
@@ -146,7 +149,9 @@ export function TimelineView({
                 : []
               : activeFilter === 'tummy_time'
                 ? ['tummy_time']
-                : [];
+                : activeFilter === 'reading'
+                  ? ['reading']
+                  : [];
 
   function renderSummary(event: TrackingEvent): {
     title: string;
@@ -310,6 +315,25 @@ export function TimelineView({
           cardClass: 'bt-card-tummy',
         };
       }
+      case 'reading': {
+        const durSec =
+          event.endedAt !== null
+            ? Math.max(
+                0,
+                (Date.parse(event.endedAt) - Date.parse(event.startedAt)) / 1000,
+              )
+            : Math.max(0, (nowMs - Date.parse(event.startedAt)) / 1000);
+        const bookTitle = event.payload.bookTitle
+          ? ` · ${event.payload.bookTitle}`
+          : '';
+        return {
+          title: t('timeline.readingTitle'),
+          detail: `${event.endedAt === null ? t('timeline.readingPrefix') : ''}${formatDurationShort(durSec)}${bookTitle}`,
+          icon: <BookOpen className="h-4 w-4" />,
+          badgeClass: 'bt-badge-reading',
+          cardClass: 'bt-card-reading',
+        };
+      }
     }
   }
 
@@ -397,9 +421,11 @@ export function TimelineView({
           className={`grid gap-3 ${
             visibleSummaryCategories.length === 1
               ? 'grid-cols-1'
-              : visibleSummaryCategories.length === 4
+              : visibleSummaryCategories.length <= 4
                 ? 'grid-cols-2 sm:grid-cols-2 lg:grid-cols-4'
-                : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                : visibleSummaryCategories.length === 5
+                  ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                  : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'
           }`}
         >
           <DailySummaryCards
@@ -426,6 +452,7 @@ export function TimelineView({
               ? [{ id: 'pumping', label: t('timeline.filter.pumping') } as const]
               : []),
             { id: 'tummy_time', label: t('timeline.filter.tummy_time') },
+            { id: 'reading', label: t('timeline.filter.reading') },
           ] as const
         ).map((tab) => (
           <button

@@ -58,6 +58,7 @@ import {
   DiaperModal,
   PartialBottleModal,
   PumpingModal,
+  ReadingModal,
   SleepModal,
   SpitUpModal,
   TummyTimeModal,
@@ -139,6 +140,7 @@ export function App() {
     sleep: null,
     pumping: null,
     tummyTime: null,
+    reading: null,
   });
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
@@ -247,6 +249,7 @@ export function App() {
         sleep: null,
         pumping: null,
         tummyTime: null,
+        reading: null,
       });
       setNowMs(Date.now());
     }
@@ -359,7 +362,8 @@ export function App() {
       visibleTimers.bottleFeed ||
       visibleTimers.sleep ||
       visibleTimers.pumping ||
-      visibleTimers.tummyTime,
+      visibleTimers.tummyTime ||
+      visibleTimers.reading,
   );
   const resumableSessions = findResumableSessions(visibleEvents, nowMs);
   const hasResumableSession = Boolean(
@@ -396,6 +400,7 @@ export function App() {
         sleep: null,
         pumping: null,
         tummyTime: null,
+        reading: null,
       });
     } catch (err) {
       setActionError(
@@ -952,6 +957,14 @@ export function App() {
           onClose={() => setModal(null)}
         />
       )}
+      {modal?.kind === 'reading_manual' && (
+        <ReadingModal
+          babyId={activeBaby.id}
+          userId={user.id}
+          userName={user.displayName}
+          onClose={() => setModal(null)}
+        />
+      )}
       {modal?.kind === 'edit' && modal.event.type === 'breast_feed' && (
         <BreastFeedModal
           babyId={activeBaby.id}
@@ -1011,6 +1024,15 @@ export function App() {
       )}
       {modal?.kind === 'edit' && modal.event.type === 'tummy_time' && (
         <TummyTimeModal
+          babyId={activeBaby.id}
+          userId={user.id}
+          userName={user.displayName}
+          existing={modal.event}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal?.kind === 'edit' && modal.event.type === 'reading' && (
+        <ReadingModal
           babyId={activeBaby.id}
           userId={user.id}
           userName={user.displayName}

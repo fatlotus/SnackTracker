@@ -72,6 +72,10 @@ export function TrendsView({
     1,
     ...series.map((d) => d.tummyTimeMinutes),
   );
+  const maxReadingMinutes = Math.max(
+    1,
+    ...series.map((d) => d.readingMinutes),
+  );
 
   return (
     <div className="space-y-6">
@@ -251,6 +255,19 @@ export function TrendsView({
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {t('trends.tummyTimeSessionsAvg', {
               count: averagesPerDay.tummyTimeCount.toFixed(1),
+            })}
+          </p>
+        </div>
+        <div className="bt-card bt-card-reading p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t('trends.avgReadingDay')}
+          </p>
+          <p className="tabular-nums-clock mt-1 text-xl font-bold text-blue-700 dark:text-blue-300">
+            {formatDurationShort(averagesPerDay.readingTotalSeconds)}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t('trends.readingSessionsAvg', {
+              count: averagesPerDay.readingCount.toFixed(1),
             })}
           </p>
         </div>
@@ -481,57 +498,54 @@ export function TrendsView({
         </div>
       )}
 
-      {/* Pumping & Tummy Time Charts */}
-      <div
-        className={
-          canAccessPumping ? 'grid gap-4 lg:grid-cols-2' : 'grid gap-4'
-        }
-      >
-        {canAccessPumping && (
-          <div className="bt-card bt-card-pumping p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold">
-                {t('trends.pumpingChartTitle', {
-                  unit: t(`common.${volumeUnit}`),
-                })}
-              </h3>
-            </div>
-            <div
-              role="img"
-              aria-label={t('trends.pumpingChartAria', {
-                days,
-                avg: formatVolume(averagesPerDay.pumpingTotalMl, volumeUnit),
+      {/* Pumping Volume Chart */}
+      {canAccessPumping && (
+        <div className="bt-card bt-card-pumping p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="text-sm font-semibold">
+              {t('trends.pumpingChartTitle', {
+                unit: t(`common.${volumeUnit}`),
               })}
-              className="flex h-36 items-end gap-1.5 overflow-x-auto pb-1"
-            >
-              {series.map((d) => {
-                const pct = (d.pumpingVolume / maxPumpingVolume) * 100;
-                return (
-                  <div
-                    key={d.dateKey}
-                    className="flex min-w-[20px] flex-1 flex-col items-center gap-1"
-                    title={
-                      locale === 'zh-CN'
-                        ? `${d.dateKey}：${d.pumpingVolume} ${t(`common.${volumeUnit}`)}（${d.pumpingCount}次）`
-                        : `${d.dateKey}: ${d.pumpingVolume} ${volumeUnit} (${d.pumpingCount} sessions)`
-                    }
-                  >
-                    <div className="flex h-24 w-full flex-col justify-end overflow-hidden rounded-t-md bg-slate-100 dark:bg-slate-800">
-                      <div
-                        className="w-full bg-purple-500 transition-all"
-                        style={{ height: `${pct}%` }}
-                      />
-                    </div>
-                    <span className="tabular-nums-clock text-[10px] text-slate-500 dark:text-slate-400">
-                      {d.shortLabel}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+            </h3>
           </div>
-        )}
+          <div
+            role="img"
+            aria-label={t('trends.pumpingChartAria', {
+              days,
+              avg: formatVolume(averagesPerDay.pumpingTotalMl, volumeUnit),
+            })}
+            className="flex h-36 items-end gap-1.5 overflow-x-auto pb-1"
+          >
+            {series.map((d) => {
+              const pct = (d.pumpingVolume / maxPumpingVolume) * 100;
+              return (
+                <div
+                  key={d.dateKey}
+                  className="flex min-w-[20px] flex-1 flex-col items-center gap-1"
+                  title={
+                    locale === 'zh-CN'
+                      ? `${d.dateKey}：${d.pumpingVolume} ${t(`common.${volumeUnit}`)}（${d.pumpingCount}次）`
+                      : `${d.dateKey}: ${d.pumpingVolume} ${volumeUnit} (${d.pumpingCount} sessions)`
+                  }
+                >
+                  <div className="flex h-24 w-full flex-col justify-end overflow-hidden rounded-t-md bg-slate-100 dark:bg-slate-800">
+                    <div
+                      className="w-full bg-purple-500 transition-all"
+                      style={{ height: `${pct}%` }}
+                    />
+                  </div>
+                  <span className="tabular-nums-clock text-[10px] text-slate-500 dark:text-slate-400">
+                    {d.shortLabel}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
+      {/* Tummy Time & Reading Aloud Charts */}
+      <div className="grid gap-4 lg:grid-cols-2">
         <div className="bt-card bt-card-tummy p-4">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-semibold">
@@ -561,6 +575,47 @@ export function TrendsView({
                   <div className="flex h-24 w-full flex-col justify-end overflow-hidden rounded-t-md bg-slate-100 dark:bg-slate-800">
                     <div
                       className="w-full bg-orange-500 transition-all"
+                      style={{ height: `${pct}%` }}
+                    />
+                  </div>
+                  <span className="tabular-nums-clock text-[10px] text-slate-500 dark:text-slate-400">
+                    {d.shortLabel}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="bt-card bt-card-reading p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="text-sm font-semibold">
+              {t('trends.readingChartTitle')}
+            </h3>
+          </div>
+          <div
+            role="img"
+            aria-label={t('trends.readingChartAria', {
+              days,
+              avg: formatDurationShort(averagesPerDay.readingTotalSeconds),
+            })}
+            className="flex h-36 items-end gap-1.5 overflow-x-auto pb-1"
+          >
+            {series.map((d) => {
+              const pct = (d.readingMinutes / maxReadingMinutes) * 100;
+              return (
+                <div
+                  key={d.dateKey}
+                  className="flex min-w-[20px] flex-1 flex-col items-center gap-1"
+                  title={
+                    locale === 'zh-CN'
+                      ? `${d.dateKey}：${t('trends.minutesShort', { min: d.readingMinutes })}（${d.readingCount}次）`
+                      : `${d.dateKey}: ${t('trends.minutesShort', { min: d.readingMinutes })} (${d.readingCount} sessions)`
+                  }
+                >
+                  <div className="flex h-24 w-full flex-col justify-end overflow-hidden rounded-t-md bg-slate-100 dark:bg-slate-800">
+                    <div
+                      className="w-full bg-blue-500 transition-all"
                       style={{ height: `${pct}%` }}
                     />
                   </div>

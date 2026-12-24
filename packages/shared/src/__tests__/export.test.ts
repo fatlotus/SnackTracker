@@ -337,8 +337,8 @@ describe('JSON & pediatrician summary exporters', () => {
     const dailyCsv = exportDailyStatsToCsv(dailyStats, true);
     expect(dailyCsv).toContain('vitaminGiven');
     expect(dailyCsv).toContain('2026-06-01,');
-    expect(dailyCsv.split('\r\n')[1]!.endsWith(',true,0,0.0,0,0,0.0')).toBe(true);
-    expect(dailyCsv.split('\r\n')[2]!.endsWith(',false,0,0.0,0,0,0.0')).toBe(true);
+    expect(dailyCsv.split('\r\n')[1]!.endsWith(',true,0,0.0,0,0,0.0,0,0.0')).toBe(true);
+    expect(dailyCsv.split('\r\n')[2]!.endsWith(',false,0,0.0,0,0,0.0,0,0.0')).toBe(true);
 
     const summary = generatePediatricianSummary({
       baby,
@@ -402,38 +402,56 @@ describe('JSON & pediatrician summary exporters', () => {
       serverSeq: 22,
       payload: { mood: 'happy' },
     };
+    const reading: TrackingEvent = {
+      id: '44444444-4444-4444-8444-444444444404',
+      babyId: BABY_ID,
+      type: 'reading',
+      startedAt: '2026-06-01T16:00:00.000Z',
+      endedAt: '2026-06-01T16:12:00.000Z',
+      notes: 'Loved the moon',
+      loggedByUserId: USER_ID,
+      loggedByName: 'Alex',
+      updatedByUserId: USER_ID,
+      createdAt: '2026-06-01T16:00:00.000Z',
+      updatedAt: '2026-06-01T16:12:00.000Z',
+      deletedAt: null,
+      serverSeq: 23,
+      payload: { bookTitle: '=Goodnight Moon' },
+    };
 
-    const csv = exportEventsToCsv([pumpingZero, pumpingWithVol, tummy], {
+    const csv = exportEventsToCsv([pumpingZero, pumpingWithVol, tummy, reading], {
       timeZone: 'UTC',
       includeHeader: true,
     });
     const rows = csv.split('\r\n');
     expect(rows[0]).toContain(
-      'relatedFeedId,pumpingSide,pumpingLeftMl,pumpingRightMl,tummyTimeMood,notes,loggedBy',
+      'relatedFeedId,pumpingSide,pumpingLeftMl,pumpingRightMl,tummyTimeMood,readingBookTitle,notes,loggedBy',
     );
     // 0 ml preserved and formula injection neutralized
     expect(rows[1]).toContain(',pumping,2026-06-01,2026-06-01 10:00:00,2026-06-01 10:15:00,15.0,,,0,');
-    expect(rows[1]).toContain(",both,0,0,,'=SUM(A1:A2),Alex");
+    expect(rows[1]).toContain(",both,0,0,,,'=SUM(A1:A2),Alex");
     expect(rows[2]).toContain(',pumping,2026-06-01,2026-06-01 14:00:00,2026-06-01 14:20:00,20.0,,,130,');
-    expect(rows[2]).toContain(',both,60,70,,Double electric,Alex');
+    expect(rows[2]).toContain(',both,60,70,,,Double electric,Alex');
     expect(rows[3]).toContain(',tummy_time,2026-06-01,2026-06-01 15:00:00,2026-06-01 15:06:00,6.0,');
-    expect(rows[3]).toContain(',,,,happy,Great head lift,Alex');
+    expect(rows[3]).toContain(',,,,happy,,Great head lift,Alex');
+    expect(rows[4]).toContain(',reading,2026-06-01,2026-06-01 16:00:00,2026-06-01 16:12:00,12.0,');
+    expect(rows[4]).toContain(",'=Goodnight Moon,Loved the moon,Alex");
 
     const dailyStats = computeDateRangeStats(
-      [pumpingZero, pumpingWithVol, tummy],
+      [pumpingZero, pumpingWithVol, tummy, reading],
       '2026-06-01',
       '2026-06-01',
       'UTC',
     );
     const dailyCsv = exportDailyStatsToCsv(dailyStats, true);
     expect(dailyCsv.split('\r\n')[0]).toContain(
-      'pumpingSessions,pumpingMinutes,pumpingTotalMl,tummyTimeSessions,tummyTimeMinutes',
+      'pumpingSessions,pumpingMinutes,pumpingTotalMl,tummyTimeSessions,tummyTimeMinutes,readingSessions,readingMinutes',
     );
-    expect(dailyCsv.split('\r\n')[1]!.endsWith(',2,35.0,130,1,6.0')).toBe(true);
+    expect(dailyCsv.split('\r\n')[1]!.endsWith(',2,35.0,130,1,6.0,1,12.0')).toBe(true);
 
     const md = generatePediatricianSummary({
       baby,
-      events: [pumpingZero, pumpingWithVol, tummy],
+      events: [pumpingZero, pumpingWithVol, tummy, reading],
       startDateKey: '2026-06-01',
       endDateKey: '2026-06-01',
       timeZone: 'UTC',
@@ -441,7 +459,21 @@ describe('JSON & pediatrician summary exporters', () => {
     });
     expect(md).toContain('Pumping: 2 sessions (130 ml total, 130 ml/day avg; 0h 35m total)');
     expect(md).toContain('Tummy Time: 0h 6m total (0h 6m/day avg; 1 sessions)');
-    expect(md).toContain('Pumping 2 (130 ml), Tummy Time 0h 6m (1)');
+    expect(md).toContain('Reading Aloud: 0h 12m total (0h 12m/day avg; 1 sessions)');
+    expect(md).toContain('Pumping 2 (130 ml), Tummy Time 0h 6m (1), Reading Aloud 0h 12m (1)');
+
+    const jsonBackup = exportBabyDataToJson({
+      baby,
+      events: [reading],
+      startDateKey: '2026-06-01',
+      endDateKey: '2026-06-01',
+      timeZone: 'UTC',
+    });
+    const parsed = parseBabyDataJson(JSON.stringify(jsonBackup));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.data.events[0]?.type).toBe('reading');
+    }
   });
 
   it('omits pumping rows, columns, and summary text when includePumping is false', () => {

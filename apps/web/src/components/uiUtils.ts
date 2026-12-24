@@ -467,6 +467,8 @@ export interface TrendDayPoint {
   milkRemovalMinutes: number;
   tummyTimeMinutes: number;
   tummyTimeCount: number;
+  readingMinutes: number;
+  readingCount: number;
 }
 
 export function buildTrendSeries(
@@ -509,6 +511,8 @@ export function buildTrendSeries(
         10,
       tummyTimeMinutes: Math.round((day.tummyTimeTotalSeconds / 60) * 10) / 10,
       tummyTimeCount: day.tummyTimeCount,
+      readingMinutes: Math.round((day.readingTotalSeconds / 60) * 10) / 10,
+      readingCount: day.readingCount,
     };
   });
 }

@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeftRight,
   Baby as BabyIcon,
+  BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -37,6 +38,7 @@ import {
   deleteEvent,
   findResumableSessions,
   finishBreastFeed,
+  finishReading,
   finishSleep,
   finishTummyTime,
   logDiaper,
@@ -48,6 +50,7 @@ import {
   startBottleFeed,
   startBreastFeed,
   startPumping,
+  startReading,
   startSleep,
   startTummyTime,
   switchBreastSide,
@@ -141,6 +144,7 @@ export type ModalRequest =
   | { kind: 'pumping_manual' }
   | { kind: 'pumping_finish'; event: PumpingEvent }
   | { kind: 'tummy_time_manual' }
+  | { kind: 'reading_manual' }
   | { kind: 'edit'; event: TrackingEvent };
 
 interface DashboardViewProps {
@@ -209,6 +213,7 @@ export function DashboardView({
   const activeSleep = timers.sleep;
   const activePumping = timers.pumping;
   const activeTummyTime = timers.tummyTime;
+  const activeReading = timers.reading;
 
   const resumable = findResumableSessions(events, nowMs);
   const resumableBreast = resumable.breastFeed;
@@ -1250,6 +1255,118 @@ export function DashboardView({
               className="bt-focus-ring min-h-[48px] w-full rounded-xl bg-orange-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-orange-700 disabled:opacity-60"
             >
               {t('dashboard.startTummyTime')}
+            </button>
+          )}
+        </section>
+
+        {/* Reading Aloud Card */}
+        <section
+          aria-label={t('dashboard.reading')}
+          className="bt-card bt-card-reading p-4"
+        >
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="bt-badge-reading inline-flex h-9 w-9 items-center justify-center rounded-xl">
+                <BookOpen className="h-5 w-5" />
+              </span>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {t('dashboard.reading')}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {activeReading
+                    ? t('dashboard.readingNow')
+                    : lastActivity.lastReading
+                      ? t('dashboard.lastReading', {
+                          duration: formatDurationShort(
+                            lastActivity.lastReading.durationSeconds,
+                          ),
+                          ago: formatTimeAgo(
+                            lastActivity.lastReading.secondsSinceEnd,
+                          ),
+                        })
+                      : t('dashboard.noReadingLogged')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenModal({ kind: 'reading_manual' })}
+              className="bt-focus-ring inline-flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t('dashboard.log')}</span>
+            </button>
+          </div>
+
+          {activeReading ? (
+            <div className="space-y-3">
+              <div className="rounded-xl bg-blue-50 p-3 dark:bg-blue-950/60">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">
+                    {t('dashboard.readingInProgress')}
+                  </span>
+                  <span className="tabular-nums-clock font-mono text-2xl font-bold text-blue-800 dark:text-blue-200">
+                    {formatClock(
+                      Math.max(
+                        0,
+                        (nowMs - Date.parse(activeReading.startedAt)) / 1000,
+                      ),
+                    )}
+                  </span>
+                </div>
+                <StartTimeAdjustRow
+                  event={activeReading}
+                  activityLabel={t('dashboard.reading')}
+                  timeZone={timeZone}
+                  nowMs={nowMs}
+                  busy={busyAction !== null}
+                  toneClass="text-blue-700/80 dark:text-blue-300/80"
+                  buttonToneClass="border-blue-200 bg-white/80 text-blue-800 enabled:hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-900/50 dark:text-blue-200 dark:enabled:hover:bg-blue-900"
+                  onAdjust={(delta) => handleAdjustStart(activeReading, delta)}
+                />
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() =>
+                    void runAction('reading:finish', () =>
+                      finishReading({ babyId, userId }),
+                    )
+                  }
+                  className="bt-focus-ring col-span-3 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  <Check className="h-4 w-4" />
+                  <span>{t('dashboard.finish')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() =>
+                    void runAction('reading:discard', () =>
+                      deleteEvent(activeReading.id, userId),
+                    )
+                  }
+                  aria-label={t('dashboard.discardReadingAria')}
+                  className="bt-focus-ring inline-flex min-h-[44px] items-center justify-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:opacity-60 dark:border-rose-900 dark:text-rose-400"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() =>
+                void runAction('reading:start', () =>
+                  startReading({ babyId, userId, userName }),
+                )
+              }
+              className="bt-focus-ring min-h-[48px] w-full rounded-xl bg-blue-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-blue-700 disabled:opacity-60"
+            >
+              {t('dashboard.startReading')}
             </button>
           )}
         </section>

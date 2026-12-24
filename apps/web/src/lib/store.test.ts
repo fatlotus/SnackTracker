@@ -14,6 +14,7 @@ import {
   finishBottleFeed,
   finishBreastFeed,
   finishPumping,
+  finishReading,
   finishSleep,
   finishTummyTime,
   getActiveTimersForBaby,
@@ -25,6 +26,7 @@ import {
   logBottleFeed,
   logDiaper,
   logPumping,
+  logReading,
   logSleep,
   logSpitUp,
   logTummyTime,
@@ -39,6 +41,7 @@ import {
   startBottleFeed,
   startBreastFeed,
   startPumping,
+  startReading,
   startSleep,
   startTummyTime,
   subscribeStore,
@@ -735,6 +738,99 @@ describe('store (IndexedDB + atomic outbox + timers)', () => {
     expect(finishedTummy.payload.mood).toBe('neutral');
     expect(finishedTummy.notes).toBeNull();
     expect((await getActiveTimersForBaby(twinA.id)).tummyTime).toBeNull();
+  });
+
+  it('tracks reading aloud timers, preserves active sleep, rejects duplicates, clamps endedAt, normalizes bookTitle, and supports ±1m adjustment', async () => {
+    const baby = await createBaby({
+      name: 'Wren',
+      dob: '2026-03-01',
+      createdByUserId: USER_ID,
+    });
+    const sleep = await startSleep({
+      babyId: baby.id,
+      userId: USER_ID,
+      category: 'nap',
+      startedAt: '2026-03-10T10:00:00.000Z',
+    });
+
+    // Starting reading MUST preserve active sleep
+    const activeReading = await startReading({
+      babyId: baby.id,
+      userId: USER_ID,
+      bookTitle: '  Goodnight Moon  ',
+      startedAt: '2026-03-10T10:10:00.000Z',
+      notes: '  Soft voice  ',
+    });
+    expect(activeReading.payload.bookTitle).toBe('Goodnight Moon');
+    expect(activeReading.notes).toBe('Soft voice');
+    expect((await getActiveTimersForBaby(baby.id)).reading?.id).toBe(
+      activeReading.id,
+    );
+    expect((await getActiveTimersForBaby(baby.id)).sleep?.id).toBe(sleep.id);
+
+    // Duplicate active reading rejected
+    await expect(
+      startReading({ babyId: baby.id, userId: USER_ID }),
+    ).rejects.toThrow(/already running/i);
+
+    // ±1m start-time adjustment works on active reading timer
+    const earlier = await adjustActiveTimerStartTime({
+      eventId: activeReading.id,
+      deltaMinutes: -1,
+      userId: USER_ID,
+      nowMs: Date.parse('2026-03-10T10:15:00.000Z'),
+    });
+    expect(earlier.startedAt).toBe('2026-03-10T10:09:00.000Z');
+
+    const later = await adjustActiveTimerStartTime({
+      eventId: activeReading.id,
+      deltaMinutes: 1,
+      userId: USER_ID,
+      nowMs: Date.parse('2026-03-10T10:15:00.000Z'),
+    });
+    expect(later.startedAt).toBe('2026-03-10T10:10:00.000Z');
+
+    // Finish preserves bookTitle if omitted, clamps endedAt >= startedAt
+    const finishedClamped = await finishReading({
+      babyId: baby.id,
+      userId: USER_ID,
+      at: '2026-03-10T10:05:00.000Z',
+    });
+    expect(finishedClamped.endedAt).toBe('2026-03-10T10:10:00.000Z');
+    expect(finishedClamped.payload.bookTitle).toBe('Goodnight Moon');
+    expect((await getActiveTimersForBaby(baby.id)).reading).toBeNull();
+    expect((await getActiveTimersForBaby(baby.id)).sleep?.id).toBe(sleep.id);
+
+    // Clearing bookTitle to whitespace omits it
+    const activeTwo = await startReading({
+      babyId: baby.id,
+      userId: USER_ID,
+      bookTitle: 'Temp Book',
+      startedAt: '2026-03-10T11:00:00.000Z',
+    });
+    expect(activeTwo.payload.bookTitle).toBe('Temp Book');
+    const finishedCleared = await finishReading({
+      babyId: baby.id,
+      userId: USER_ID,
+      bookTitle: '   ',
+      at: '2026-03-10T11:08:00.000Z',
+      notes: '  ',
+    });
+    expect(finishedCleared.payload.bookTitle).toBeUndefined();
+    expect(finishedCleared.notes).toBeNull();
+
+    // Manual logReading normalizes fields and preserves sleep
+    const manual = await logReading({
+      babyId: baby.id,
+      userId: USER_ID,
+      startedAt: '2026-03-10T12:00:00.000Z',
+      endedAt: '2026-03-10T12:15:00.000Z',
+      bookTitle: '  Brown Bear  ',
+      notes: '  Loved the colors  ',
+    });
+    expect(manual.payload.bookTitle).toBe('Brown Bear');
+    expect(manual.notes).toBe('Loved the colors');
+    expect((await getActiveTimersForBaby(baby.id)).sleep?.id).toBe(sleep.id);
   });
 
   it('inserts an optimistic parent BabyMember row when creating a baby', async () => {

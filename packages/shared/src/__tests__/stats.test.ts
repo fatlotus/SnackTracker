@@ -672,6 +672,64 @@ describe('range stats, period averages, last activity, and day events', () => {
     expect(summary.lastTummyTime?.mood).toBe('neutral');
     expect(summary.lastTummyTime?.durationSeconds).toBe(300);
   });
+
+  it('computes reading daily stats, midnight splitting, ongoing clamping, period averages, lastReading, and pattern hasData', () => {
+    const tz = 'UTC';
+    const readingCrossingMidnight: TrackingEvent = {
+      ...makeBase('2026-06-14T23:55:00.000Z', '2026-06-15T00:05:00.000Z'),
+      type: 'reading',
+      payload: { bookTitle: 'Goodnight Moon' },
+    };
+    const ongoingReading: TrackingEvent = {
+      ...makeBase('2026-06-15T08:00:00.000Z', null),
+      type: 'reading',
+      payload: {},
+    };
+    const deletedReading: TrackingEvent = {
+      ...makeBase('2026-06-15T07:00:00.000Z', '2026-06-15T07:10:00.000Z'),
+      deletedAt: '2026-06-15T07:15:00.000Z',
+      type: 'reading',
+      payload: { bookTitle: 'Deleted Book' },
+    };
+    const nowMs = Date.parse('2026-06-15T08:12:00.000Z');
+    const allEvents = [readingCrossingMidnight, ongoingReading, deletedReading];
+
+    const day1 = computeDailyStats(allEvents, '2026-06-14', tz, nowMs);
+    expect(day1.readingCount).toBe(1);
+    expect(day1.readingTotalSeconds).toBe(300); // 5m before midnight
+    expect(day1.totalFeedCount).toBe(0);
+    expect(day1.totalSleepSeconds).toBe(0);
+
+    const day2 = computeDailyStats(allEvents, '2026-06-15', tz, nowMs);
+    expect(day2.readingCount).toBe(1);
+    expect(day2.readingTotalSeconds).toBe(300 + 720); // 5m spillover + 12m ongoing
+    expect(day2.totalFeedCount).toBe(0);
+    expect(day2.totalSleepSeconds).toBe(0);
+
+    const period = computePeriodAverages([day1, day2]);
+    expect(period.totals.readingCount).toBe(2);
+    expect(period.totals.readingTotalSeconds).toBe(1320);
+    expect(period.averagesPerDay.readingTotalSeconds).toBe(660);
+
+    const summary = computeLastActivitySummary(
+      [readingCrossingMidnight, deletedReading],
+      nowMs,
+    );
+    expect(summary.lastReading?.event.id).toBe(readingCrossingMidnight.id);
+    expect(summary.lastReading?.bookTitle).toBe('Goodnight Moon');
+    expect(summary.lastReading?.durationSeconds).toBe(600);
+
+    const patternRows = buildDailyActivityPattern(
+      [readingCrossingMidnight],
+      '2026-06-14',
+      '2026-06-15',
+      tz,
+      nowMs,
+      { includePumping: false },
+    );
+    expect(patternRows[0]?.hasData).toBe(true);
+    expect(patternRows[1]?.hasData).toBe(true);
+  });
 });
 
 describe('buildDailyActivityPattern', () => {

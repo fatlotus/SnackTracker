@@ -112,6 +112,8 @@ describe('uiUtils', () => {
     day.pumpingTotalMl = 180;
     day.tummyTimeCount = 3;
     day.tummyTimeTotalSeconds = 900;
+    day.readingCount = 2;
+    day.readingTotalSeconds = 1500;
 
     const mlSeries = buildTrendSeries([day], 'ml');
     expect(mlSeries[0]).toEqual({
@@ -132,6 +134,8 @@ describe('uiUtils', () => {
       milkRemovalMinutes: 65,
       tummyTimeMinutes: 15,
       tummyTimeCount: 3,
+      readingMinutes: 25,
+      readingCount: 2,
     });
 
     const ozSeries = buildTrendSeries([day], 'oz');

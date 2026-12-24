@@ -7,7 +7,8 @@ export type SummaryCardCategory =
   | 'sleep'
   | 'diapers'
   | 'pumping'
-  | 'tummy_time';
+  | 'tummy_time'
+  | 'reading';
 
 export const ALL_SUMMARY_CATEGORIES: readonly SummaryCardCategory[] = [
   'feeding',
@@ -15,6 +16,7 @@ export const ALL_SUMMARY_CATEGORIES: readonly SummaryCardCategory[] = [
   'diapers',
   'pumping',
   'tummy_time',
+  'reading',
 ];
 
 export const NON_PARENT_SUMMARY_CATEGORIES: readonly SummaryCardCategory[] = [
@@ -22,6 +24,7 @@ export const NON_PARENT_SUMMARY_CATEGORIES: readonly SummaryCardCategory[] = [
   'sleep',
   'diapers',
   'tummy_time',
+  'reading',
 ];
 
 interface DailySummaryCardsProps {
@@ -33,7 +36,7 @@ interface DailySummaryCardsProps {
 }
 
 /**
- * Reusable day-level KPI summary cards (Feeding, Sleep, Diapers & Spit-Up, Pumping, Tummy Time).
+ * Reusable day-level KPI summary cards (Feeding, Sleep, Diapers & Spit-Up, Pumping, Tummy Time, Reading Aloud).
  * Returns a Fragment so callers can compose the cards directly into their own grid.
  */
 export function DailySummaryCards({
@@ -55,6 +58,7 @@ export function DailySummaryCards({
   const showDiapers = categories.includes('diapers');
   const showPumping = categories.includes('pumping');
   const showTummyTime = categories.includes('tummy_time');
+  const showReading = categories.includes('reading');
   const spanFeedingOnMobile =
     compact && categories.length > 1 && categories.length % 2 === 1;
 
@@ -171,6 +175,22 @@ export function DailySummaryCards({
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
             {t('dashboard.tummyTimeSummary', {
               count: stats.tummyTimeCount,
+            })}
+          </p>
+        </div>
+      )}
+
+      {showReading && (
+        <div className={`bt-card bt-card-reading min-w-0 ${padClass}`}>
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            {isToday ? t('dashboard.readingToday') : t('dashboard.reading')}
+          </div>
+          <div className={metricClass}>
+            {formatDurationShort(stats.readingTotalSeconds)}
+          </div>
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+            {t('dashboard.readingSummary', {
+              count: stats.readingCount,
             })}
           </p>
         </div>

@@ -535,6 +535,45 @@ describe('TrackingEventSchema', () => {
       }).success,
     ).toBe(false);
   });
+
+  it('validates reading events with optional bookTitle and rejects >200 chars or endedAt < startedAt', () => {
+    expect(
+      TrackingEventSchema.safeParse({
+        ...base,
+        type: 'reading',
+        startedAt: TS_1,
+        endedAt: TS_2,
+        payload: { bookTitle: 'Goodnight Moon' },
+      }).success,
+    ).toBe(true);
+    expect(
+      TrackingEventSchema.safeParse({
+        ...base,
+        type: 'reading',
+        startedAt: TS_1,
+        endedAt: null,
+        payload: {},
+      }).success,
+    ).toBe(true);
+    expect(
+      TrackingEventSchema.safeParse({
+        ...base,
+        type: 'reading',
+        startedAt: TS_1,
+        endedAt: TS_2,
+        payload: { bookTitle: 'a'.repeat(201) },
+      }).success,
+    ).toBe(false);
+    expect(
+      TrackingEventSchema.safeParse({
+        ...base,
+        type: 'reading',
+        startedAt: TS_2,
+        endedAt: TS_1,
+        payload: {},
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe('sync & healthz schemas', () => {

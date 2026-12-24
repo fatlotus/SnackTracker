@@ -2587,6 +2587,154 @@ describe('Baby Tracker Server (M2)', () => {
     expect(viewerPush.json().rejected).toHaveLength(2);
   });
 
+  it('syncs reading events via push/pull and rejects viewer mutations', async () => {
+    const app = await createTestApp();
+
+    const parentReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        email: 'reading-parent@example.com',
+        password: 'password123',
+        displayName: 'Parent',
+      },
+    });
+    expect(parentReg.statusCode).toBe(201);
+    const parentCookie = extractCookie(parentReg);
+    const parentId = (parentReg.json() as { user: { id: string } }).user.id;
+
+    const viewerReg = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        email: 'reading-viewer@example.com',
+        password: 'password123',
+        displayName: 'Viewer',
+      },
+    });
+    expect(viewerReg.statusCode).toBe(201);
+    const viewerCookie = extractCookie(viewerReg);
+    const viewerId = (viewerReg.json() as { user: { id: string } }).user.id;
+
+    const babyId = crypto.randomUUID();
+    const readingId = crypto.randomUUID();
+    const t1 = '2026-06-15T19:00:00.000Z';
+    const t2 = '2026-06-15T19:15:00.000Z';
+
+    const parentPush = await app.inject({
+      method: 'POST',
+      url: '/api/sync/push',
+      headers: { cookie: parentCookie },
+      payload: {
+        mutations: [
+          {
+            mutationId: crypto.randomUUID(),
+            entityType: 'baby',
+            op: 'upsert',
+            clientUpdatedAt: t1,
+            data: {
+              id: babyId,
+              name: 'Reader Baby',
+              dob: '2026-03-01',
+              avatarColor: '#2563eb',
+              isArchived: false,
+              createdByUserId: parentId,
+              createdAt: t1,
+              updatedAt: t1,
+              deletedAt: null,
+            },
+          },
+          {
+            mutationId: crypto.randomUUID(),
+            entityType: 'event',
+            op: 'upsert',
+            clientUpdatedAt: t2,
+            data: {
+              id: readingId,
+              babyId,
+              type: 'reading',
+              startedAt: t1,
+              endedAt: t2,
+              payload: { bookTitle: 'Goodnight Moon' },
+              loggedByUserId: parentId,
+              updatedByUserId: parentId,
+              createdAt: t1,
+              updatedAt: t2,
+              deletedAt: null,
+            },
+          },
+        ],
+      },
+    });
+    expect(parentPush.statusCode).toBe(200);
+    expect(parentPush.json().rejected).toEqual([]);
+
+    const inviteRes = await app.inject({
+      method: 'POST',
+      url: `/api/babies/${babyId}/invites`,
+      headers: { cookie: parentCookie },
+      payload: { role: 'viewer' },
+    });
+    expect(inviteRes.statusCode).toBe(201);
+    const { code } = inviteRes.json().invite as { code: string };
+
+    const acceptRes = await app.inject({
+      method: 'POST',
+      url: '/api/invites/accept',
+      headers: { cookie: viewerCookie },
+      payload: { code },
+    });
+    expect(acceptRes.statusCode).toBe(200);
+
+    const viewerPull = await app.inject({
+      method: 'GET',
+      url: '/api/sync/pull?since_seq=0',
+      headers: { cookie: viewerCookie },
+    });
+    expect(viewerPull.statusCode).toBe(200);
+    const pulledEvents = (
+      viewerPull.json() as {
+        events: Array<{ id: string; type: string; payload: { bookTitle?: string } }>;
+      }
+    ).events;
+    const pulledReading = pulledEvents.find(
+      (e) => e.id === readingId && e.type === 'reading',
+    );
+    expect(pulledReading).toBeDefined();
+    expect(pulledReading?.payload.bookTitle).toBe('Goodnight Moon');
+
+    const viewerPush = await app.inject({
+      method: 'POST',
+      url: '/api/sync/push',
+      headers: { cookie: viewerCookie },
+      payload: {
+        mutations: [
+          {
+            mutationId: crypto.randomUUID(),
+            entityType: 'event',
+            op: 'upsert',
+            clientUpdatedAt: t2,
+            data: {
+              id: crypto.randomUUID(),
+              babyId,
+              type: 'reading',
+              startedAt: t1,
+              endedAt: t2,
+              payload: { bookTitle: 'Unauthorized Book' },
+              loggedByUserId: viewerId,
+              updatedByUserId: viewerId,
+              createdAt: t1,
+              updatedAt: t2,
+              deletedAt: null,
+            },
+          },
+        ],
+      },
+    });
+    expect(viewerPush.statusCode).toBe(200);
+    expect(viewerPush.json().rejected).toHaveLength(1);
+  });
+
   it('sets appropriate Cache-Control headers for SW, HTML, manifest, and hashed assets', async () => {
     const staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bt-static-'));
     tempDirs.push(staticDir);

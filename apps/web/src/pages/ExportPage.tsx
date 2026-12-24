@@ -504,6 +504,19 @@ export function ExportPage({
               })}
             </p>
           </div>
+          <div className="bt-card bt-card-reading p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('export.readingAvgDay')}
+            </p>
+            <p className="tabular-nums-clock mt-1 text-lg font-bold">
+              {formatDurationShort(averagesPerDay.readingTotalSeconds)}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('export.readingSessionsTotal', {
+                count: totals.readingCount,
+              })}
+            </p>
+          </div>
         </div>
 
         {/* Export Actions */}
@@ -767,6 +780,12 @@ export function ExportPage({
               ? `总计 ${formatDurationShort(totals.tummyTimeTotalSeconds)}（日均 ${formatDurationShort(averagesPerDay.tummyTimeTotalSeconds)}；共 ${totals.tummyTimeCount} 次）`
               : `${formatDurationShort(totals.tummyTimeTotalSeconds)} total (${formatDurationShort(averagesPerDay.tummyTimeTotalSeconds)}/day avg; ${totals.tummyTimeCount} sessions)`}
           </div>
+          <div>
+            <strong>{t('export.col.reading')}：</strong>
+            {locale === 'zh-CN'
+              ? `总计 ${formatDurationShort(totals.readingTotalSeconds)}（日均 ${formatDurationShort(averagesPerDay.readingTotalSeconds)}；共 ${totals.readingCount} 次）`
+              : `${formatDurationShort(totals.readingTotalSeconds)} total (${formatDurationShort(averagesPerDay.readingTotalSeconds)}/day avg; ${totals.readingCount} sessions)`}
+          </div>
         </div>
 
         <div>
@@ -786,7 +805,8 @@ export function ExportPage({
                 {canAccessPumping && (
                   <th className="py-1 pr-2">{t('export.col.pumping')}</th>
                 )}
-                <th className="py-1">{t('export.col.tummyTime')}</th>
+                <th className="py-1 pr-2">{t('export.col.tummyTime')}</th>
+                <th className="py-1">{t('export.col.reading')}</th>
               </tr>
             </thead>
             <tbody>
@@ -816,8 +836,11 @@ export function ExportPage({
                       {Math.round(d.pumpingTotalMl)} {t('common.ml')}
                     </td>
                   )}
-                  <td className="tabular-nums-clock py-1">
+                  <td className="tabular-nums-clock py-1 pr-2">
                     {formatDurationShort(d.tummyTimeTotalSeconds)}
+                  </td>
+                  <td className="tabular-nums-clock py-1">
+                    {formatDurationShort(d.readingTotalSeconds)}
                   </td>
                 </tr>
               ))}

@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeftRight,
   Baby as BabyIcon,
+  BookOpen,
   Check,
   GlassWater,
   Milk,
@@ -19,6 +20,7 @@ import {
   computeBreastFeedElapsed,
   deleteEvent,
   finishBreastFeed,
+  finishReading,
   finishSleep,
   finishTummyTime,
   pauseBreastFeed,
@@ -64,9 +66,16 @@ export function ActiveTimersBanner({
     }
   }
 
-  const { breastFeed, bottleFeed, sleep, pumping, tummyTime } = timers;
+  const { breastFeed, bottleFeed, sleep, pumping, tummyTime, reading } = timers;
   const visiblePumping = canAccessPumping ? pumping : null;
-  if (!breastFeed && !bottleFeed && !sleep && !visiblePumping && !tummyTime) {
+  if (
+    !breastFeed &&
+    !bottleFeed &&
+    !sleep &&
+    !visiblePumping &&
+    !tummyTime &&
+    !reading
+  ) {
     return null;
   }
 
@@ -363,6 +372,51 @@ export function ActiveTimersBanner({
                     void runTimerAction(() => deleteEvent(tummyTime.id, userId))
                   }
                   aria-label={t('timers.discardTummyTimeAria')}
+                  className="bt-focus-ring inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-60 dark:text-rose-400 dark:hover:bg-rose-950/60"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {reading && (() => {
+          const secs = Math.max(0, (nowMs - Date.parse(reading.startedAt)) / 1000);
+          return (
+            <div className="bt-card bt-card-reading flex flex-1 min-w-[240px] items-center justify-between gap-2 px-3 py-2">
+              <div className="flex items-center gap-2">
+                <span className="bt-badge-reading inline-flex h-8 w-8 items-center justify-center rounded-lg">
+                  <BookOpen className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {t('timers.reading')}
+                  </div>
+                  <div className="tabular-nums-clock font-mono text-sm font-bold text-blue-700 dark:text-blue-300">
+                    {formatClock(secs)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runTimerAction(() => finishReading({ babyId, userId }))
+                  }
+                  className="bt-focus-ring inline-flex min-h-[44px] items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>{t('timers.finish')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runTimerAction(() => deleteEvent(reading.id, userId))
+                  }
+                  aria-label={t('timers.discardReadingAria')}
                   className="bt-focus-ring inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-60 dark:text-rose-400 dark:hover:bg-rose-950/60"
                 >
                   <Trash2 className="h-4 w-4" />

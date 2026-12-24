@@ -333,6 +333,11 @@ export const TummyTimePayloadSchema = z.object({
 });
 export type TummyTimePayload = z.infer<typeof TummyTimePayloadSchema>;
 
+export const ReadingPayloadSchema = z.object({
+  bookTitle: z.string().max(200).optional(),
+});
+export type ReadingPayload = z.infer<typeof ReadingPayloadSchema>;
+
 const baseEventFields = {
   id: uuidSchema,
   babyId: uuidSchema,
@@ -404,6 +409,13 @@ export const TummyTimeEventSchema = z.object({
 });
 export type TummyTimeEvent = z.infer<typeof TummyTimeEventSchema>;
 
+export const ReadingEventSchema = z.object({
+  ...baseEventFields,
+  type: z.literal('reading'),
+  payload: ReadingPayloadSchema,
+});
+export type ReadingEvent = z.infer<typeof ReadingEventSchema>;
+
 export const TrackingEventTypeSchema = z.enum([
   'breast_feed',
   'bottle_feed',
@@ -413,6 +425,7 @@ export const TrackingEventTypeSchema = z.enum([
   'vitamin',
   'pumping',
   'tummy_time',
+  'reading',
 ]);
 export type TrackingEventType = z.infer<typeof TrackingEventTypeSchema>;
 
@@ -426,6 +439,7 @@ export const TrackingEventSchema = z
     VitaminEventSchema,
     PumpingEventSchema,
     TummyTimeEventSchema,
+    ReadingEventSchema,
   ])
   .superRefine((event, ctx) => {
     if (event.endedAt !== null) {

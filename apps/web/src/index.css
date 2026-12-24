@@ -29,6 +29,8 @@
   --accent-pumping-soft: #faf5ff;
   --accent-tummy: #ea580c;
   --accent-tummy-soft: #fff7ed;
+  --accent-reading: #2563eb;
+  --accent-reading-soft: #eff6ff;
 }
 
 .dark {
@@ -53,6 +55,8 @@
   --accent-pumping-soft: rgba(147, 51, 234, 0.16);
   --accent-tummy: #fb923c;
   --accent-tummy-soft: rgba(234, 88, 12, 0.16);
+  --accent-reading: #60a5fa;
+  --accent-reading-soft: rgba(37, 99, 235, 0.16);
 }
 
 @layer base {
@@ -110,6 +114,10 @@
   border-top: 3px solid var(--accent-tummy);
 }
 
+.bt-card-reading {
+  border-top: 3px solid var(--accent-reading);
+}
+
 .bt-badge-breast {
   background-color: var(--accent-breast-soft);
   color: var(--accent-breast);
@@ -148,6 +156,11 @@
 .bt-badge-tummy {
   background-color: var(--accent-tummy-soft);
   color: var(--accent-tummy);
+}
+
+.bt-badge-reading {
+  background-color: var(--accent-reading-soft);
+  color: var(--accent-reading);
 }
 
 .bt-focus-ring {

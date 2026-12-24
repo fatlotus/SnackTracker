@@ -8,6 +8,7 @@ import type {
   MilkType,
   PumpingEvent,
   PumpingSide,
+  ReadingEvent,
   RelatedFeedType,
   SleepCategory,
   SleepEvent,
@@ -28,6 +29,7 @@ import {
   logBottleFeed,
   logDiaper,
   logPumping,
+  logReading,
   logSleep,
   logSpitUp,
   logTummyTime,
@@ -2449,6 +2451,246 @@ export function TummyTimeModal({
             className="bt-focus-ring min-h-[44px] rounded-xl bg-orange-600 px-5 text-sm font-semibold text-white hover:bg-orange-700 disabled:opacity-60"
           >
             {saving ? t('common.saving') : t('modals.tummy.saveTummyTime')}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+// ============================================================================
+// Reading Aloud Modal (Manual Entry or Edit)
+// ============================================================================
+
+export function ReadingModal({
+  babyId,
+  userId,
+  userName,
+  existing,
+  onClose,
+}: {
+  babyId: string;
+  userId: string;
+  userName: string | null;
+  existing?: ReadingEvent;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const isEditingActive = existing?.endedAt === null;
+
+  const {
+    initialStartedLocal,
+    initialEndedLocal,
+    startedLocal,
+    endedLocal,
+    durationStr,
+    handleStartedLocalChange,
+    handleEndedLocalChange,
+    handleDurationChange,
+  } = useSyncedTimeRange(() => {
+    const nowMs = Date.now();
+    const nowStr = toLocalDateTimeInputValue(new Date(nowMs).toISOString());
+    const defaultStartStr = toLocalDateTimeInputValue(
+      new Date(nowMs - 10 * 60 * 1000).toISOString(),
+    );
+    return {
+      initialStartedLocal: existing
+        ? toLocalDateTimeInputValue(existing.startedAt)
+        : defaultStartStr,
+      initialEndedLocal: existing?.endedAt
+        ? toLocalDateTimeInputValue(existing.endedAt)
+        : nowStr,
+    };
+  });
+
+  const [bookTitle, setBookTitle] = useState(existing?.payload.bookTitle ?? '');
+  const [notes, setNotes] = useState(existing?.notes ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSaving(true);
+    try {
+      const startedAtIso =
+        existing && startedLocal === initialStartedLocal
+          ? existing.startedAt
+          : fromLocalDateTimeInputValue(startedLocal);
+      const trimmedBookTitle = bookTitle.trim() ? bookTitle.trim() : undefined;
+      const trimmedNotes = notes.trim() ? notes.trim() : null;
+
+      if (existing) {
+        const endedAtIso = isEditingActive
+          ? null
+          : existing.endedAt && endedLocal === initialEndedLocal
+            ? existing.endedAt
+            : fromLocalDateTimeInputValue(endedLocal);
+
+        if (
+          endedAtIso !== null &&
+          Date.parse(endedAtIso) < Date.parse(startedAtIso)
+        ) {
+          setError(t('modals.reading.endBeforeStart'));
+          return;
+        }
+
+        await updateEvent(existing.id, (prev) => {
+          if (prev.type !== 'reading') {
+            throw new Error('Expected reading event');
+          }
+          return {
+            ...prev,
+            startedAt: startedAtIso,
+            endedAt: endedAtIso,
+            notes: trimmedNotes,
+            updatedByUserId: userId,
+            payload: {
+              ...(trimmedBookTitle !== undefined
+                ? { bookTitle: trimmedBookTitle }
+                : {}),
+            },
+          };
+        });
+      } else {
+        const endedAtIso = fromLocalDateTimeInputValue(endedLocal);
+        if (Date.parse(endedAtIso) <= Date.parse(startedAtIso)) {
+          setError(t('modals.reading.endBeforeStart'));
+          return;
+        }
+
+        await logReading({
+          babyId,
+          userId,
+          userName,
+          startedAt: startedAtIso,
+          endedAt: endedAtIso,
+          bookTitle: trimmedBookTitle,
+          notes: trimmedNotes,
+        });
+      }
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t('modals.reading.saveFailed'),
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ModalShell
+      title={
+        existing ? t('modals.reading.editTitle') : t('modals.reading.logTitle')
+      }
+      accentClass="bt-card-reading"
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div
+          className={
+            isEditingActive
+              ? 'grid grid-cols-1 gap-3'
+              : 'grid grid-cols-1 gap-3 sm:grid-cols-2'
+          }
+        >
+          <div>
+            <label
+              htmlFor="reading-start"
+              className="mb-1 block text-sm font-medium"
+            >
+              {t('modals.reading.startTime')}
+            </label>
+            <input
+              id="reading-start"
+              type="datetime-local"
+              required
+              value={startedLocal}
+              onChange={(e) => handleStartedLocalChange(e.target.value)}
+              className="bt-focus-ring min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+          {!isEditingActive && (
+            <div>
+              <label
+                htmlFor="reading-end"
+                className="mb-1 block text-sm font-medium"
+              >
+                {t('modals.reading.endTime')}
+              </label>
+              <input
+                id="reading-end"
+                type="datetime-local"
+                required
+                value={endedLocal}
+                onChange={(e) => handleEndedLocalChange(e.target.value)}
+                className="bt-focus-ring min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+          )}
+          {!isEditingActive && (
+            <DurationField
+              id="reading-duration"
+              value={durationStr}
+              onChange={handleDurationChange}
+            />
+          )}
+        </div>
+
+        <div>
+          <label
+            htmlFor="reading-book-title"
+            className="mb-1 block text-sm font-medium"
+          >
+            {t('modals.reading.bookTitle')}
+          </label>
+          <input
+            id="reading-book-title"
+            type="text"
+            maxLength={200}
+            value={bookTitle}
+            onChange={(e) => setBookTitle(e.target.value)}
+            placeholder={t('modals.reading.bookTitlePlaceholder')}
+            className="bt-focus-ring min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+          />
+        </div>
+
+        <div>
+          <label
+            htmlFor="reading-notes"
+            className="mb-1 block text-sm font-medium"
+          >
+            {t('common.notes')}
+          </label>
+          <textarea
+            id="reading-notes"
+            rows={2}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder={t('modals.reading.notesPlaceholder')}
+            className="bt-focus-ring w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+          />
+        </div>
+
+        {error && (
+          <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>
+        )}
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="bt-focus-ring min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium dark:border-slate-700"
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="bt-focus-ring min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+          >
+            {saving ? t('common.saving') : t('modals.reading.saveReading')}
           </button>
         </div>
       </form>

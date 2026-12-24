@@ -7,6 +7,7 @@ import type {
   MilkType,
   PumpingEvent,
   PumpingSide,
+  ReadingEvent,
   SleepCategory,
   SleepEvent,
   SpitUpEvent,
@@ -280,6 +281,10 @@ export interface DailyStats {
   // Tummy Time
   tummyTimeCount: number;
   tummyTimeTotalSeconds: number;
+
+  // Reading Aloud
+  readingCount: number;
+  readingTotalSeconds: number;
 }
 
 export function createEmptyDailyStats(dateKey: string): DailyStats {
@@ -322,6 +327,8 @@ export function createEmptyDailyStats(dateKey: string): DailyStats {
     pumpingTotalMl: 0,
     tummyTimeCount: 0,
     tummyTimeTotalSeconds: 0,
+    readingCount: 0,
+    readingTotalSeconds: 0,
   };
 }
 
@@ -521,6 +528,17 @@ export function computeDailyStats(
         }
         break;
       }
+
+      case 'reading': {
+        const secs = overlapSeconds(startMs, endMs, dayStartMs, dayEndMs);
+        if (secs > 0) {
+          stats.readingTotalSeconds += secs;
+        }
+        if (startsOnDay) {
+          stats.readingCount += 1;
+        }
+        break;
+      }
     }
   }
 
@@ -580,6 +598,8 @@ export interface PeriodMetrics {
   pumpingTotalMl: number;
   tummyTimeCount: number;
   tummyTimeTotalSeconds: number;
+  readingCount: number;
+  readingTotalSeconds: number;
 }
 
 export interface PeriodAverages {
@@ -614,6 +634,8 @@ function createEmptyMetrics(): PeriodMetrics {
     pumpingTotalMl: 0,
     tummyTimeCount: 0,
     tummyTimeTotalSeconds: 0,
+    readingCount: 0,
+    readingTotalSeconds: 0,
   };
 }
 
@@ -653,6 +675,8 @@ export function computePeriodAverages(
     totals.pumpingTotalMl += day.pumpingTotalMl;
     totals.tummyTimeCount += day.tummyTimeCount;
     totals.tummyTimeTotalSeconds += day.tummyTimeTotalSeconds;
+    totals.readingCount += day.readingCount;
+    totals.readingTotalSeconds += day.readingTotalSeconds;
   }
 
   const divisor = days > 0 ? days : 1;
@@ -681,6 +705,8 @@ export function computePeriodAverages(
     pumpingTotalMl: totals.pumpingTotalMl / divisor,
     tummyTimeCount: totals.tummyTimeCount / divisor,
     tummyTimeTotalSeconds: totals.tummyTimeTotalSeconds / divisor,
+    readingCount: totals.readingCount / divisor,
+    readingTotalSeconds: totals.readingTotalSeconds / divisor,
   };
 
   return { days, totals, averagesPerDay };
@@ -743,6 +769,11 @@ export interface LastTummyTimeSummary extends LastTimedActivity<TummyTimeEvent> 
   durationSeconds: number;
 }
 
+export interface LastReadingSummary extends LastTimedActivity<ReadingEvent> {
+  bookTitle: string | null;
+  durationSeconds: number;
+}
+
 export interface LastActivitySummary {
   lastFeed:
     | (LastTimedActivity<BreastFeedEvent | BottleFeedEvent> & {
@@ -757,6 +788,7 @@ export interface LastActivitySummary {
   lastVitamin: LastVitaminSummary | null;
   lastPumping: LastPumpingSummary | null;
   lastTummyTime: LastTummyTimeSummary | null;
+  lastReading: LastReadingSummary | null;
 }
 
 function buildTimedActivity<T extends TrackingEvent>(
@@ -832,6 +864,7 @@ export function computeLastActivitySummary(
   let lastVitamin: LastVitaminSummary | null = null;
   let lastPumping: LastPumpingSummary | null = null;
   let lastTummyTime: LastTummyTimeSummary | null = null;
+  let lastReading: LastReadingSummary | null = null;
   let lastFeed: LastActivitySummary['lastFeed'] = null;
 
   for (const event of sorted) {
@@ -900,6 +933,12 @@ export function computeLastActivitySummary(
         mood: event.payload.mood ?? null,
         durationSeconds: getTimedDurationSeconds(event, nowMs),
       };
+    } else if (event.type === 'reading' && !lastReading) {
+      lastReading = {
+        ...buildTimedActivity(event, nowMs),
+        bookTitle: event.payload.bookTitle ?? null,
+        durationSeconds: getTimedDurationSeconds(event, nowMs),
+      };
     }
 
     if (
@@ -911,7 +950,8 @@ export function computeLastActivitySummary(
       lastSpitUp &&
       lastVitamin &&
       lastPumping &&
-      lastTummyTime
+      lastTummyTime &&
+      lastReading
     ) {
       break;
     }
@@ -927,6 +967,7 @@ export function computeLastActivitySummary(
     lastVitamin,
     lastPumping,
     lastTummyTime,
+    lastReading,
   };
 }
 
@@ -1270,7 +1311,8 @@ export function buildDailyActivityPattern(
       case 'diaper':
       case 'spit_up':
       case 'vitamin':
-      case 'tummy_time': {
+      case 'tummy_time':
+      case 'reading': {
         markDaysWithData(evStartMs, evEndMs);
         break;
       }

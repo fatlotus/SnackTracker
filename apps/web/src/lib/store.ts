@@ -18,6 +18,7 @@ import {
   type MilkType,
   type PumpingEvent,
   type PumpingSide,
+  type ReadingEvent,
   type RelatedFeedType,
   type SleepCategory,
   type SleepEvent,
@@ -423,6 +424,7 @@ export interface ActiveTimersForBaby {
   sleep: SleepEvent | null;
   pumping: PumpingEvent | null;
   tummyTime: TummyTimeEvent | null;
+  reading: ReadingEvent | null;
 }
 
 export async function getActiveTimersForBaby(
@@ -434,6 +436,7 @@ export async function getActiveTimersForBaby(
   let sleep: SleepEvent | null = null;
   let pumping: PumpingEvent | null = null;
   let tummyTime: TummyTimeEvent | null = null;
+  let reading: ReadingEvent | null = null;
 
   for (const event of events) {
     if (event.endedAt !== null) continue;
@@ -447,10 +450,12 @@ export async function getActiveTimersForBaby(
       pumping = event;
     } else if (event.type === 'tummy_time' && !tummyTime) {
       tummyTime = event;
+    } else if (event.type === 'reading' && !reading) {
+      reading = event;
     }
   }
 
-  return { breastFeed, bottleFeed, sleep, pumping, tummyTime };
+  return { breastFeed, bottleFeed, sleep, pumping, tummyTime, reading };
 }
 
 // ============================================================================
@@ -501,6 +506,7 @@ export const TIMER_EVENT_TYPES = new Set<TrackingEvent['type']>([
   'sleep',
   'pumping',
   'tummy_time',
+  'reading',
 ]);
 
 export function getActiveTimerMaxStartMs(
@@ -2001,6 +2007,126 @@ export async function logTummyTime(input: {
   };
 
   return (await putEventAtomic(event, 'upsert')) as TummyTimeEvent;
+}
+
+// ============================================================================
+// Reading Aloud Helpers
+// ============================================================================
+
+function normalizeOptionalText(val?: string | null): string | undefined {
+  if (val == null) return undefined;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export async function startReading(input: {
+  babyId: string;
+  userId: string;
+  userName?: string | null;
+  bookTitle?: string | null;
+  startedAt?: string;
+  notes?: string | null;
+}): Promise<ReadingEvent> {
+  const active = await getActiveTimersForBaby(input.babyId);
+  if (active.reading) {
+    throw new Error('An active reading session is already running for this baby');
+  }
+
+  const startedAt = input.startedAt ?? nowIso();
+  const now = nowIso();
+  const bookTitle = normalizeOptionalText(input.bookTitle);
+  const event: ReadingEvent = {
+    id: uuidv4(),
+    babyId: input.babyId,
+    type: 'reading',
+    startedAt,
+    endedAt: null,
+    notes: normalizeNotes(input.notes),
+    loggedByUserId: input.userId,
+    loggedByName: input.userName ?? null,
+    updatedByUserId: input.userId,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    serverSeq: 0,
+    payload: {
+      ...(bookTitle !== undefined ? { bookTitle } : {}),
+    },
+  };
+
+  return (await putEventAtomic(event, 'upsert')) as ReadingEvent;
+}
+
+export async function finishReading(input: {
+  babyId: string;
+  userId: string;
+  bookTitle?: string | null;
+  at?: string;
+  notes?: string | null;
+}): Promise<ReadingEvent> {
+  const active = await getActiveTimersForBaby(input.babyId);
+  if (!active.reading) {
+    throw new Error('No active reading session found for this baby');
+  }
+
+  return (await updateEvent(active.reading.id, (existing) => {
+    if (existing.type !== 'reading') {
+      throw new Error('Expected reading event');
+    }
+    const endedAt = clampAtIso(existing.startedAt, input.at);
+    const nextBookTitle =
+      input.bookTitle !== undefined
+        ? normalizeOptionalText(input.bookTitle)
+        : existing.payload.bookTitle;
+
+    return {
+      ...existing,
+      endedAt,
+      notes:
+        input.notes !== undefined
+          ? normalizeNotes(input.notes)
+          : existing.notes,
+      updatedByUserId: input.userId,
+      payload: {
+        ...(nextBookTitle !== undefined ? { bookTitle: nextBookTitle } : {}),
+      },
+    };
+  })) as ReadingEvent;
+}
+
+export async function logReading(input: {
+  babyId: string;
+  userId: string;
+  userName?: string | null;
+  startedAt: string;
+  endedAt: string;
+  bookTitle?: string | null;
+  notes?: string | null;
+}): Promise<ReadingEvent> {
+  const endedAt = clampAtIso(input.startedAt, input.endedAt);
+  const now = nowIso();
+  const bookTitle = normalizeOptionalText(input.bookTitle);
+
+  const event: ReadingEvent = {
+    id: uuidv4(),
+    babyId: input.babyId,
+    type: 'reading',
+    startedAt: input.startedAt,
+    endedAt,
+    notes: normalizeNotes(input.notes),
+    loggedByUserId: input.userId,
+    loggedByName: input.userName ?? null,
+    updatedByUserId: input.userId,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    serverSeq: 0,
+    payload: {
+      ...(bookTitle !== undefined ? { bookTitle } : {}),
+    },
+  };
+
+  return (await putEventAtomic(event, 'upsert')) as ReadingEvent;
 }
 
 // ============================================================================
