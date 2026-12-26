@@ -114,6 +114,10 @@ describe('uiUtils', () => {
     day.tummyTimeTotalSeconds = 900;
     day.readingCount = 2;
     day.readingTotalSeconds = 1500;
+    day.wakeWindowCount = 4;
+    day.avgWakeWindowSeconds = 5400; // 90m
+    day.longestWakeWindowSeconds = 7200; // 120m
+    day.totalWakeWindowSeconds = 21600; // 360m
 
     const mlSeries = buildTrendSeries([day], 'ml');
     expect(mlSeries[0]).toEqual({
@@ -136,11 +140,29 @@ describe('uiUtils', () => {
       tummyTimeCount: 3,
       readingMinutes: 25,
       readingCount: 2,
+      wakeWindowCount: 4,
+      avgWakeWindowMinutes: 90,
+      longestWakeWindowMinutes: 120,
+      totalWakeWindowMinutes: 360,
     });
 
     const ozSeries = buildTrendSeries([day], 'oz');
     expect(ozSeries[0]?.bottleVolume).toBeCloseTo(8.1, 1);
     expect(ozSeries[0]?.pumpingVolume).toBeCloseTo(6.1, 1);
+  });
+
+  it('rounds wake window durations to 0.1 minutes in buildTrendSeries', () => {
+    const day = createEmptyDailyStats('2026-05-11');
+    day.wakeWindowCount = 2;
+    day.avgWakeWindowSeconds = 2715; // 45.25m -> 45.3
+    day.longestWakeWindowSeconds = 3675; // 61.25m -> 61.3
+    day.totalWakeWindowSeconds = 5430; // 90.5m
+
+    const series = buildTrendSeries([day], 'ml');
+    expect(series[0]?.wakeWindowCount).toBe(2);
+    expect(series[0]?.avgWakeWindowMinutes).toBe(45.3);
+    expect(series[0]?.longestWakeWindowMinutes).toBe(61.3);
+    expect(series[0]?.totalWakeWindowMinutes).toBe(90.5);
   });
 
   it('computes milkRemovalMinutes from breast and pumping durations only', () => {

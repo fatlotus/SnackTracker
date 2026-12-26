@@ -5,6 +5,7 @@ import type { VolumeUnit } from './uiUtils.js';
 export type SummaryCardCategory =
   | 'feeding'
   | 'sleep'
+  | 'wake_windows'
   | 'diapers'
   | 'pumping'
   | 'tummy_time'
@@ -13,6 +14,7 @@ export type SummaryCardCategory =
 export const ALL_SUMMARY_CATEGORIES: readonly SummaryCardCategory[] = [
   'feeding',
   'sleep',
+  'wake_windows',
   'diapers',
   'pumping',
   'tummy_time',
@@ -22,6 +24,7 @@ export const ALL_SUMMARY_CATEGORIES: readonly SummaryCardCategory[] = [
 export const NON_PARENT_SUMMARY_CATEGORIES: readonly SummaryCardCategory[] = [
   'feeding',
   'sleep',
+  'wake_windows',
   'diapers',
   'tummy_time',
   'reading',
@@ -36,7 +39,7 @@ interface DailySummaryCardsProps {
 }
 
 /**
- * Reusable day-level KPI summary cards (Feeding, Sleep, Diapers & Spit-Up, Pumping, Tummy Time, Reading Aloud).
+ * Reusable day-level KPI summary cards (Feeding, Sleep, Wake Windows, Diapers & Spit-Up, Pumping, Tummy Time, Reading Aloud).
  * Returns a Fragment so callers can compose the cards directly into their own grid.
  */
 export function DailySummaryCards({
@@ -55,6 +58,7 @@ export function DailySummaryCards({
     'tabular-nums-clock mt-1 text-xl font-bold text-slate-900 dark:text-slate-100 sm:text-2xl';
   const showFeeding = categories.includes('feeding');
   const showSleep = categories.includes('sleep');
+  const showWakeWindows = categories.includes('wake_windows');
   const showDiapers = categories.includes('diapers');
   const showPumping = categories.includes('pumping');
   const showTummyTime = categories.includes('tummy_time');
@@ -119,6 +123,37 @@ export function DailySummaryCards({
               count: stats.nightCount,
             })}
           </p>
+        </div>
+      )}
+
+      {showWakeWindows && (
+        <div className={`bt-card bt-card-wake min-w-0 ${padClass}`}>
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            {isToday
+              ? t('dashboard.wakeWindowsToday')
+              : t('dashboard.wakeWindows')}
+          </div>
+          <div className={metricClass}>
+            {stats.wakeWindowCount}{' '}
+            <span className="text-sm font-normal text-slate-500 dark:text-slate-400">
+              {t('dashboard.wakingsUnit')}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+            {stats.wakeWindowCount > 0
+              ? t('dashboard.wakeAvgLongest', {
+                  avg: formatDurationShort(stats.avgWakeWindowSeconds),
+                  longest: formatDurationShort(stats.longestWakeWindowSeconds),
+                })
+              : t('dashboard.wakeNoneYet')}
+          </p>
+          {stats.totalWakeWindowSeconds > 0 && (
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {t('dashboard.wakeTotalSummary', {
+                total: formatDurationShort(stats.totalWakeWindowSeconds),
+              })}
+            </p>
+          )}
         </div>
       )}
 

@@ -451,6 +451,25 @@ export function ExportPage({
               })}
             </p>
           </div>
+          <div className="bt-card bt-card-wake p-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('export.wakeWindowAvg')}
+            </p>
+            <p className="tabular-nums-clock mt-1 text-lg font-bold">
+              {averagesPerDay.avgWakeWindowSeconds > 0
+                ? formatDurationShort(averagesPerDay.avgWakeWindowSeconds)
+                : '—'}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('export.wakeWindowsMeta', {
+                count: averagesPerDay.wakeWindowCount.toFixed(1),
+                longest:
+                  totals.longestWakeWindowSeconds > 0
+                    ? formatDurationShort(totals.longestWakeWindowSeconds)
+                    : '—',
+              })}
+            </p>
+          </div>
           <div className="bt-card bt-card-breast p-4">
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {t('export.feedsAvgDay')}
@@ -749,6 +768,12 @@ export function ExportPage({
               : `${formatDurationShort(totals.totalSleepSeconds)} total (${formatDurationShort(averagesPerDay.totalSleepSeconds)}/day avg; ${totals.sleepSessionCount} sessions)`}
           </div>
           <div>
+            <strong>{t('export.col.wakeWindows')}：</strong>
+            {locale === 'zh-CN'
+              ? `共 ${totals.wakeWindowCount} 次清醒（日均 ${averagesPerDay.wakeWindowCount.toFixed(1)} 次；平均 ${averagesPerDay.avgWakeWindowSeconds > 0 ? formatDurationShort(averagesPerDay.avgWakeWindowSeconds) : '—'}，最长 ${totals.longestWakeWindowSeconds > 0 ? formatDurationShort(totals.longestWakeWindowSeconds) : '—'}）`
+              : `${totals.wakeWindowCount} wakings (${averagesPerDay.wakeWindowCount.toFixed(1)}/day avg; avg ${averagesPerDay.avgWakeWindowSeconds > 0 ? formatDurationShort(averagesPerDay.avgWakeWindowSeconds) : '—'}, longest ${totals.longestWakeWindowSeconds > 0 ? formatDurationShort(totals.longestWakeWindowSeconds) : '—'})`}
+          </div>
+          <div>
             <strong>{t('export.col.feeds')}：</strong>
             {locale === 'zh-CN'
               ? `共 ${totals.totalFeedCount} 次（日均 ${averagesPerDay.totalFeedCount.toFixed(1)} 次）— 母乳 ${totals.breastFeedCount} 次，奶瓶 ${totals.bottleFeedCount} 次（总计 ${Math.round(totals.bottleTotalMl)} ${t('common.ml')}）`
@@ -797,6 +822,7 @@ export function ExportPage({
               <tr className="border-b border-slate-400">
                 <th className="py-1 pr-2">{t('export.col.date')}</th>
                 <th className="py-1 pr-2">{t('export.col.sleep')}</th>
+                <th className="py-1 pr-2">{t('export.col.wakeWindows')}</th>
                 <th className="py-1 pr-2">{t('export.col.feeds')}</th>
                 <th className="py-1 pr-2">{t('export.col.breast')}</th>
                 <th className="py-1 pr-2">{t('export.col.bottle')}</th>
@@ -815,6 +841,11 @@ export function ExportPage({
                   <td className="tabular-nums-clock py-1 pr-2">{d.dateKey}</td>
                   <td className="tabular-nums-clock py-1 pr-2">
                     {formatDurationShort(d.totalSleepSeconds)}
+                  </td>
+                  <td className="tabular-nums-clock py-1 pr-2">
+                    {d.wakeWindowCount > 0
+                      ? `${d.wakeWindowCount} (${formatDurationShort(d.avgWakeWindowSeconds)} / ${formatDurationShort(d.longestWakeWindowSeconds)})`
+                      : '—'}
                   </td>
                   <td className="tabular-nums-clock py-1 pr-2">
                     {d.totalFeedCount}

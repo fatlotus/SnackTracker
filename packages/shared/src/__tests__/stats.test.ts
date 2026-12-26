@@ -7,8 +7,14 @@ import {
   computeDateRangeStats,
   computeLastActivitySummary,
   computePeriodAverages,
+  computeWakeWindows,
+  computeWindowStats,
   getEventsForLocalDay,
+  getEventsForTimeWindow,
+  getWakeWindowsForWindow,
   localDayBounds,
+  localOvernightBounds,
+  localTimeMs,
   mlToOz,
   ozToMl,
   toLocalDateKey,
@@ -1055,4 +1061,256 @@ describe('buildDailyActivityPattern', () => {
     ).toThrow(RangeError);
   });
 });
+
+describe('localTimeMs & localOvernightBounds (DST-safe)', () => {
+  const tz = 'America/New_York';
+
+  it('computes 15h standard, 14h spring-forward, and 16h fall-back overnight windows', () => {
+    const standard = localOvernightBounds('2026-06-15', tz);
+    expect(standard.endMs - standard.startMs).toBe(15 * 3600 * 1000);
+    expect(standard.startMs).toBe(localTimeMs('2026-06-14', 18, tz, 0));
+    expect(standard.endMs).toBe(localTimeMs('2026-06-15', 9, tz, 0));
+
+    // Spring-forward overnight: 2026-03-07 18:00 EST -> 2026-03-08 09:00 EDT = 14h
+    const spring = localOvernightBounds('2026-03-08', tz);
+    expect(spring.endMs - spring.startMs).toBe(14 * 3600 * 1000);
+
+    // Fall-back overnight: 2026-10-31 18:00 EDT -> 2026-11-01 09:00 EST = 16h
+    const fall = localOvernightBounds('2026-11-01', tz);
+    expect(fall.endMs - fall.startMs).toBe(16 * 3600 * 1000);
+  });
+
+  it('throws RangeError for invalid hour or minute', () => {
+    expect(() => localTimeMs('2026-06-15', 24, tz)).toThrow(RangeError);
+    expect(() => localTimeMs('2026-06-15', -1, tz)).toThrow(RangeError);
+    expect(() => localTimeMs('2026-06-15', 12, tz, 60)).toThrow(RangeError);
+  });
+});
+
+describe('computeWakeWindows & time window helpers', () => {
+  const tz = 'America/New_York'; // EDT (-04:00) in June
+
+  it('returns empty array for no sleeps or a single ongoing sleep', () => {
+    expect(computeWakeWindows([], Date.parse('2026-06-10T12:00:00.000Z'))).toEqual([]);
+
+    const ongoing: TrackingEvent = {
+      ...makeBase('2026-06-10T10:00:00.000Z', null),
+      type: 'sleep',
+      payload: { category: 'nap' },
+    };
+    expect(computeWakeWindows([ongoing], Date.parse('2026-06-10T11:00:00.000Z'))).toEqual([]);
+  });
+
+  it('appends an ongoing wake window after a completed sleep within max duration', () => {
+    const sleep: TrackingEvent = {
+      ...makeBase('2026-06-10T10:00:00.000Z', '2026-06-10T11:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'nap' },
+    };
+    const nowMs = Date.parse('2026-06-10T12:30:00.000Z');
+    const windows = computeWakeWindows([sleep], nowMs);
+    expect(windows).toHaveLength(1);
+    expect(windows[0]).toMatchObject({
+      isOngoing: true,
+      durationSeconds: 90 * 60,
+      precedingSleepId: sleep.id,
+      precedingSleepCategory: 'nap',
+      followingSleepId: null,
+      followingSleepCategory: null,
+      endedAt: null,
+    });
+
+    // If endedAt >= nowMs, no ongoing wake window
+    expect(computeWakeWindows([sleep], Date.parse('2026-06-10T11:00:00.000Z'))).toEqual([]);
+    // If gap > 24h, stale ongoing wake window is omitted
+    expect(computeWakeWindows([sleep], Date.parse('2026-06-12T12:00:00.000Z'))).toEqual([]);
+  });
+
+  it('computes completed wake windows, merges overlapping/touching sleeps, ignores soft-deleted and >24h gaps', () => {
+    const night1: TrackingEvent = {
+      ...makeBase('2026-06-10T00:00:00.000Z', '2026-06-10T03:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    // Overlapping sleep extending night1 to 03:30
+    const overlap: TrackingEvent = {
+      ...makeBase('2026-06-10T02:30:00.000Z', '2026-06-10T03:30:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    // Touching sleep extending span to 04:00
+    const touching: TrackingEvent = {
+      ...makeBase('2026-06-10T03:30:00.000Z', '2026-06-10T04:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    // Soft-deleted sleep that must be ignored
+    const deleted: TrackingEvent = {
+      ...makeBase('2026-06-10T04:10:00.000Z', '2026-06-10T04:20:00.000Z'),
+      type: 'sleep',
+      deletedAt: '2026-06-10T04:25:00.000Z',
+      payload: { category: 'nap' },
+    };
+    // Next night sleep 45m later (04:45 - 06:00)
+    const night2: TrackingEvent = {
+      ...makeBase('2026-06-10T04:45:00.000Z', '2026-06-10T06:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    // Nap after a >24h logging gap (2026-06-11T07:00)
+    const afterGap: TrackingEvent = {
+      ...makeBase('2026-06-11T07:00:00.000Z', '2026-06-11T08:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'nap' },
+    };
+
+    const nowMs = Date.parse('2026-06-11T09:00:00.000Z');
+    const windows = computeWakeWindows(
+      [afterGap, night2, deleted, touching, overlap, night1],
+      nowMs,
+    );
+    expect(windows).toHaveLength(2);
+    expect(windows[0]).toMatchObject({
+      startMs: Date.parse('2026-06-10T04:00:00.000Z'),
+      endMs: Date.parse('2026-06-10T04:45:00.000Z'),
+      durationSeconds: 45 * 60,
+      isOngoing: false,
+      precedingSleepId: touching.id,
+      precedingSleepCategory: 'night',
+      followingSleepId: night2.id,
+      followingSleepCategory: 'night',
+    });
+    // Ongoing wake window after `afterGap`
+    expect(windows[1]).toMatchObject({
+      startMs: Date.parse('2026-06-11T08:00:00.000Z'),
+      endMs: nowMs,
+      durationSeconds: 60 * 60,
+      isOngoing: true,
+      precedingSleepId: afterGap.id,
+      precedingSleepCategory: 'nap',
+    });
+  });
+
+  it('filters events and wake windows accurately for an overnight window', () => {
+    // 2026-06-14 20:00 EDT (2026-06-15T00:00Z) - 23:30 EDT (03:30Z)
+    const eveningSleep: TrackingEvent = {
+      ...makeBase('2026-06-15T00:00:00.000Z', '2026-06-15T03:30:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    // 2026-06-15 00:15 EDT (04:15Z) - 04:00 EDT (08:00Z)
+    const midNightSleep: TrackingEvent = {
+      ...makeBase('2026-06-15T04:15:00.000Z', '2026-06-15T08:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    // 2026-06-15 00:00 EDT (point event at exact midnight)
+    const midnightDiaper: TrackingEvent = {
+      ...makeBase('2026-06-15T04:00:00.000Z'),
+      type: 'diaper',
+      payload: { kind: 'wet' },
+    };
+    // Daytime nap outside overnight window: 2026-06-15 11:00 EDT (15:00Z) - 12:00 EDT (16:00Z)
+    const middayNap: TrackingEvent = {
+      ...makeBase('2026-06-15T15:00:00.000Z', '2026-06-15T16:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'nap' },
+    };
+
+    const allEvents = [eveningSleep, midNightSleep, midnightDiaper, middayNap];
+    const bounds = localOvernightBounds('2026-06-15', tz);
+    const nowMs = Date.parse('2026-06-15T16:00:00.000Z');
+
+    const windowEvents = getEventsForTimeWindow(
+      allEvents,
+      bounds.startMs,
+      bounds.endMs,
+      nowMs,
+    );
+    expect(windowEvents.map((e) => e.id)).toEqual([
+      eveningSleep.id,
+      midnightDiaper.id,
+      midNightSleep.id,
+    ]);
+
+    const windowWakes = getWakeWindowsForWindow(
+      allEvents,
+      bounds.startMs,
+      bounds.endMs,
+      nowMs,
+    );
+    // 45m night waking (23:30-00:15) AND morning wake window (04:00-11:00) overlapping 09:00
+    expect(windowWakes).toHaveLength(2);
+    expect(windowWakes[0]!.durationSeconds).toBe(45 * 60);
+    expect(windowWakes[1]!.durationSeconds).toBe(7 * 3600);
+
+    const stats = computeWindowStats(
+      allEvents,
+      bounds.startMs,
+      bounds.endMs,
+      '2026-06-15',
+      tz,
+      nowMs,
+    );
+    expect(stats.wakeWindowCount).toBe(2);
+    // Overlap inside [18:00, 09:00): 45m + 5h (04:00..09:00) = 5h 45m
+    expect(stats.totalWakeWindowSeconds).toBe((45 + 300) * 60);
+    expect(stats.longestWakeWindowSeconds).toBe(7 * 3600);
+    expect(stats.avgWakeWindowSeconds).toBe(((45 + 420) * 60) / 2);
+  });
+
+  it('splits cross-midnight wake window awake seconds and computes weighted period averages', () => {
+    // June 14 23:00 EDT (2026-06-15T03:00Z) wake -> June 15 01:00 EDT (05:00Z) sleep (120m total: 60m June 14, 60m June 15)
+    const s0: TrackingEvent = {
+      ...makeBase('2026-06-15T01:00:00.000Z', '2026-06-15T03:00:00.000Z'),
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    const s1: TrackingEvent = {
+      ...makeBase('2026-06-15T05:00:00.000Z', '2026-06-15T06:00:00.000Z'), // 120m wake started June 14
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    // Three 60m wake windows on June 15
+    const s2: TrackingEvent = {
+      ...makeBase('2026-06-15T07:00:00.000Z', '2026-06-15T08:00:00.000Z'), // 60m wake
+      type: 'sleep',
+      payload: { category: 'night' },
+    };
+    const s3: TrackingEvent = {
+      ...makeBase('2026-06-15T09:00:00.000Z', '2026-06-15T10:00:00.000Z'), // 60m wake
+      type: 'sleep',
+      payload: { category: 'nap' },
+    };
+    const s4: TrackingEvent = {
+      ...makeBase('2026-06-15T11:00:00.000Z', '2026-06-15T12:00:00.000Z'), // 60m wake
+      type: 'sleep',
+      payload: { category: 'nap' },
+    };
+    const nowMs = Date.parse('2026-06-15T12:00:00.000Z');
+
+    const d14 = computeDailyStats([s0, s1, s2, s3, s4], '2026-06-14', tz, nowMs);
+    const d15 = computeDailyStats([s0, s1, s2, s3, s4], '2026-06-15', tz, nowMs);
+
+    expect(d14.wakeWindowCount).toBe(1);
+    expect(d14.totalWakeWindowSeconds).toBe(60 * 60);
+    expect(d14.avgWakeWindowSeconds).toBe(120 * 60);
+    expect(d14.longestWakeWindowSeconds).toBe(120 * 60);
+
+    expect(d15.wakeWindowCount).toBe(3);
+    expect(d15.totalWakeWindowSeconds).toBe((60 + 180) * 60); // 60m spillover + 3x60m
+    expect(d15.avgWakeWindowSeconds).toBe(60 * 60);
+    expect(d15.longestWakeWindowSeconds).toBe(60 * 60);
+
+    const period = computePeriodAverages([d14, d15]);
+    expect(period.totals.wakeWindowCount).toBe(4);
+    expect(period.averagesPerDay.wakeWindowCount).toBe(2);
+    // Weighted mean: (1*120 + 3*60) / 4 = 75m (NOT unweighted 90m)
+    expect(period.totals.avgWakeWindowSeconds).toBe(75 * 60);
+    expect(period.averagesPerDay.avgWakeWindowSeconds).toBe(75 * 60);
+    expect(period.totals.longestWakeWindowSeconds).toBe(120 * 60);
+    expect(period.averagesPerDay.longestWakeWindowSeconds).toBe(90 * 60);
+  });
+});
+
 

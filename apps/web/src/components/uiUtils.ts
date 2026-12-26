@@ -469,6 +469,10 @@ export interface TrendDayPoint {
   tummyTimeCount: number;
   readingMinutes: number;
   readingCount: number;
+  wakeWindowCount: number;
+  avgWakeWindowMinutes: number;
+  longestWakeWindowMinutes: number;
+  totalWakeWindowMinutes: number;
 }
 
 export function buildTrendSeries(
@@ -513,6 +517,13 @@ export function buildTrendSeries(
       tummyTimeCount: day.tummyTimeCount,
       readingMinutes: Math.round((day.readingTotalSeconds / 60) * 10) / 10,
       readingCount: day.readingCount,
+      wakeWindowCount: day.wakeWindowCount,
+      avgWakeWindowMinutes:
+        Math.round((day.avgWakeWindowSeconds / 60) * 10) / 10,
+      longestWakeWindowMinutes:
+        Math.round((day.longestWakeWindowSeconds / 60) * 10) / 10,
+      totalWakeWindowMinutes:
+        Math.round((day.totalWakeWindowSeconds / 60) * 10) / 10,
     };
   });
 }

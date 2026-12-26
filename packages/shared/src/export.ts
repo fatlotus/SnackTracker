@@ -296,6 +296,10 @@ const DAILY_STATS_CSV_HEADERS = [
   'tummyTimeMinutes',
   'readingSessions',
   'readingMinutes',
+  'wakeWindows',
+  'totalWakeMinutes',
+  'avgWakeWindowMinutes',
+  'longestWakeWindowMinutes',
 ] as const;
 
 const DAILY_STATS_CSV_HEADERS_NO_PUMPING = [
@@ -320,6 +324,10 @@ const DAILY_STATS_CSV_HEADERS_NO_PUMPING = [
   'tummyTimeMinutes',
   'readingSessions',
   'readingMinutes',
+  'wakeWindows',
+  'totalWakeMinutes',
+  'avgWakeWindowMinutes',
+  'longestWakeWindowMinutes',
 ] as const;
 
 export interface ExportDailyStatsCsvOptions {
@@ -379,6 +387,10 @@ export function exportDailyStatsToCsv(
       roundMinutes(day.tummyTimeTotalSeconds),
       day.readingCount,
       roundMinutes(day.readingTotalSeconds),
+      day.wakeWindowCount,
+      roundMinutes(day.totalWakeWindowSeconds),
+      roundMinutes(day.avgWakeWindowSeconds),
+      roundMinutes(day.longestWakeWindowSeconds),
     );
     lines.push(formatCsvRow(rowCells));
   }
@@ -675,6 +687,7 @@ export function generatePediatricianSummary(
 
   const summaryRows = [
     `Sleep: ${formatHoursMinutes(totals.totalSleepSeconds)} total (${formatHoursMinutes(averagesPerDay.totalSleepSeconds)}/day avg; ${totals.sleepSessionCount} sessions)`,
+    `Wake Windows: ${totals.wakeWindowCount} wakings (${averagesPerDay.wakeWindowCount.toFixed(1)}/day avg; avg ${formatHoursMinutes(averagesPerDay.avgWakeWindowSeconds)}, longest ${formatHoursMinutes(totals.longestWakeWindowSeconds)})`,
     `Feeding: ${totals.totalFeedCount} feeds total (${averagesPerDay.totalFeedCount.toFixed(1)}/day avg) — Breast: ${totals.breastFeedCount} (${formatHoursMinutes(totals.breastTotalSeconds)}), Bottle: ${totals.bottleFeedCount} (${Math.round(totals.bottleTotalMl)} ml total, ${Math.round(averagesPerDay.bottleTotalMl)} ml/day avg)`,
     `Diapers: ${totals.diaperEventCount} changes — ${totals.wetCount} wet (${averagesPerDay.wetCount.toFixed(1)}/day), ${totals.poopyCount} poopy (${averagesPerDay.poopyCount.toFixed(1)}/day), ${totals.bothCount} both${totals.rashCount > 0 ? `, ${totals.rashCount} rash flag(s)` : ''}`,
     `Spit-Up: ${totals.spitUpCount} total (${averagesPerDay.spitUpCount.toFixed(1)}/day avg)`,
@@ -699,7 +712,7 @@ export function generatePediatricianSummary(
     const pumpingSegment = includePumping
       ? `, Pumping ${day.pumpingCount} (${Math.round(day.pumpingTotalMl)} ml)`
       : '';
-    const dayLine = `${day.dateKey}: Sleep ${formatHoursMinutes(day.totalSleepSeconds)}, Feeds ${day.totalFeedCount} (Breast ${formatHoursMinutes(day.breastTotalSeconds)}, Bottle ${Math.round(day.bottleTotalMl)} ml), Diapers ${day.wetCount}W/${day.poopyCount}P, Spit-ups ${day.spitUpCount}, Vitamins ${day.vitaminGiven ? 'Yes' : 'No'}${pumpingSegment}, Tummy Time ${formatHoursMinutes(day.tummyTimeTotalSeconds)} (${day.tummyTimeCount}), Reading Aloud ${formatHoursMinutes(day.readingTotalSeconds)} (${day.readingCount})`;
+    const dayLine = `${day.dateKey}: Sleep ${formatHoursMinutes(day.totalSleepSeconds)}, Feeds ${day.totalFeedCount} (Breast ${formatHoursMinutes(day.breastTotalSeconds)}, Bottle ${Math.round(day.bottleTotalMl)} ml), Diapers ${day.wetCount}W/${day.poopyCount}P, Spit-ups ${day.spitUpCount}, Vitamins ${day.vitaminGiven ? 'Yes' : 'No'}${pumpingSegment}, Tummy Time ${formatHoursMinutes(day.tummyTimeTotalSeconds)} (${day.tummyTimeCount}), Reading Aloud ${formatHoursMinutes(day.readingTotalSeconds)} (${day.readingCount}), Wake Windows ${day.wakeWindowCount} (avg ${formatHoursMinutes(day.avgWakeWindowSeconds)}, longest ${formatHoursMinutes(day.longestWakeWindowSeconds)})`;
     lines.push(isMd ? `- ${dayLine}` : `  ${dayLine}`);
   }
 

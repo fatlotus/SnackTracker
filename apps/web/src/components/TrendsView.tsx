@@ -43,12 +43,16 @@ export function TrendsView({
     timeZone,
     nowMs,
   );
-  const { averagesPerDay } = computePeriodAverages(dailyStats);
+  const { totals, averagesPerDay } = computePeriodAverages(dailyStats);
   const series = buildTrendSeries(dailyStats, volumeUnit);
 
   const maxSleepHours = Math.max(
     1,
     ...series.map((d) => d.totalSleepHours),
+  );
+  const maxWakeMinutes = Math.max(
+    1,
+    ...series.map((d) => d.longestWakeWindowMinutes),
   );
   const maxFeedCount = Math.max(
     1,
@@ -174,6 +178,25 @@ export function TrendsView({
             {t('trends.napNight', {
               nap: formatDurationShort(averagesPerDay.napSleepSeconds),
               night: formatDurationShort(averagesPerDay.nightSleepSeconds),
+            })}
+          </p>
+        </div>
+        <div className="bt-card bt-card-wake p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t('trends.avgWakeWindow')}
+          </p>
+          <p className="tabular-nums-clock mt-1 text-xl font-bold text-yellow-700 dark:text-yellow-300">
+            {averagesPerDay.avgWakeWindowSeconds > 0
+              ? formatDurationShort(averagesPerDay.avgWakeWindowSeconds)
+              : '—'}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t('trends.wakeWindowsBreakdown', {
+              count: averagesPerDay.wakeWindowCount.toFixed(1),
+              longest:
+                totals.longestWakeWindowSeconds > 0
+                  ? formatDurationShort(totals.longestWakeWindowSeconds)
+                  : '—',
             })}
           </p>
         </div>
@@ -315,6 +338,74 @@ export function TrendsView({
                   <div
                     className="w-full bg-indigo-700 transition-all"
                     style={{ height: `${nightPct}%` }}
+                  />
+                </div>
+                <span className="tabular-nums-clock text-[10px] text-slate-500 dark:text-slate-400">
+                  {d.shortLabel}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Wake Windows Chart (Avg & Longest / Day) */}
+      <div className="bt-card bt-card-wake p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">
+            {t('trends.wakeWindowChartTitle')}
+          </h3>
+          <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-xs bg-yellow-500 dark:bg-yellow-400" />{' '}
+              {t('trends.wakeAvgLegend')}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-xs bg-yellow-200 dark:bg-yellow-800/70" />{' '}
+              {t('trends.wakeLongestLegend')}
+            </span>
+          </div>
+        </div>
+        <div
+          role="img"
+          aria-label={t('trends.wakeWindowChartAria', {
+            days,
+            avg:
+              averagesPerDay.avgWakeWindowSeconds > 0
+                ? formatDurationShort(averagesPerDay.avgWakeWindowSeconds)
+                : '—',
+          })}
+          className="flex h-40 items-end gap-1.5 overflow-x-auto pb-1"
+        >
+          {series.map((d) => {
+            const longestPct = (d.longestWakeWindowMinutes / maxWakeMinutes) * 100;
+            const avgPct = (d.avgWakeWindowMinutes / maxWakeMinutes) * 100;
+            const avgLabel =
+              d.wakeWindowCount > 0
+                ? formatDurationShort(d.avgWakeWindowMinutes * 60)
+                : '—';
+            const longestLabel =
+              d.wakeWindowCount > 0
+                ? formatDurationShort(d.longestWakeWindowMinutes * 60)
+                : '—';
+            return (
+              <div
+                key={d.dateKey}
+                className="flex min-w-[20px] flex-1 flex-col items-center gap-1"
+                title={
+                  locale === 'zh-CN'
+                    ? `${d.dateKey}：${d.wakeWindowCount} 次清醒（平均 ${avgLabel}，最长 ${longestLabel}）`
+                    : `${d.dateKey}: ${d.wakeWindowCount} wakings (Avg ${avgLabel}, Longest ${longestLabel})`
+                }
+              >
+                <div className="relative h-28 w-full overflow-hidden rounded-t-md bg-slate-100 dark:bg-slate-800">
+                  <div
+                    className="absolute inset-x-0 bottom-0 bg-yellow-200 transition-all dark:bg-yellow-800/70"
+                    style={{ height: `${longestPct}%` }}
+                  />
+                  <div
+                    className="absolute inset-x-0 bottom-0 bg-yellow-500 transition-all dark:bg-yellow-400"
+                    style={{ height: `${avgPct}%` }}
                   />
                 </div>
                 <span className="tabular-nums-clock text-[10px] text-slate-500 dark:text-slate-400">

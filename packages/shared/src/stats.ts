@@ -178,9 +178,28 @@ function getLocalClockAsUtcMs(utcMs: number, timeZone: string): number {
   return Date.UTC(year, month - 1, day, hour, minute, second, 0);
 }
 
-function localMidnightMs(dateKey: string, timeZone: string): number {
+export const DEFAULT_OVERNIGHT_START_HOUR = 18;
+export const DEFAULT_OVERNIGHT_END_HOUR = 9;
+
+/**
+ * Returns the exact UTC epoch millisecond timestamp for a local clock time
+ * (`dateKey` at `hour:minute:00`) in `timeZone`, with iterative offset
+ * refinement to handle DST transitions accurately.
+ */
+export function localTimeMs(
+  dateKey: string,
+  hour: number,
+  timeZone: string,
+  minute: number = 0,
+): number {
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+    throw new RangeError(`Invalid hour "${hour}": expected integer 0..23`);
+  }
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) {
+    throw new RangeError(`Invalid minute "${minute}": expected integer 0..59`);
+  }
   const { year, month, day } = parseDateKey(dateKey);
-  const targetLocalAsUtc = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+  const targetLocalAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
   let candidate = targetLocalAsUtc;
 
   // Iterative offset refinement handles DST transitions accurately
@@ -192,6 +211,10 @@ function localMidnightMs(dateKey: string, timeZone: string): number {
   }
 
   return candidate;
+}
+
+function localMidnightMs(dateKey: string, timeZone: string): number {
+  return localTimeMs(dateKey, 0, timeZone, 0);
 }
 
 /**
@@ -206,6 +229,24 @@ export function localDayBounds(
   const startMs = localMidnightMs(dateKey, timeZone);
   const nextDateKey = addDays(dateKey, 1);
   const endMs = localMidnightMs(nextDateKey, timeZone);
+  return { startMs, endMs };
+}
+
+/**
+ * Returns the exact UTC epoch millisecond bounds `[startMs, endMs)` for an
+ * overnight window ending on `morningDateKey` (default 18:00 the prior evening
+ * through 09:00 that morning). DST-safe: 14h on spring-forward nights, 16h on
+ * fall-back nights, 15h on standard nights.
+ */
+export function localOvernightBounds(
+  morningDateKey: string,
+  timeZone: string,
+  startHour: number = DEFAULT_OVERNIGHT_START_HOUR,
+  endHour: number = DEFAULT_OVERNIGHT_END_HOUR,
+): { startMs: number; endMs: number } {
+  const prevDateKey = addDays(morningDateKey, -1);
+  const startMs = localTimeMs(prevDateKey, startHour, timeZone, 0);
+  const endMs = localTimeMs(morningDateKey, endHour, timeZone, 0);
   return { startMs, endMs };
 }
 
@@ -285,6 +326,12 @@ export interface DailyStats {
   // Reading Aloud
   readingCount: number;
   readingTotalSeconds: number;
+
+  // Wake windows (implicitly calculated from gaps between sleep sessions)
+  wakeWindowCount: number;
+  totalWakeWindowSeconds: number;
+  avgWakeWindowSeconds: number;
+  longestWakeWindowSeconds: number;
 }
 
 export function createEmptyDailyStats(dateKey: string): DailyStats {
@@ -329,6 +376,10 @@ export function createEmptyDailyStats(dateKey: string): DailyStats {
     tummyTimeTotalSeconds: 0,
     readingCount: 0,
     readingTotalSeconds: 0,
+    wakeWindowCount: 0,
+    totalWakeWindowSeconds: 0,
+    avgWakeWindowSeconds: 0,
+    longestWakeWindowSeconds: 0,
   };
 }
 
@@ -343,23 +394,151 @@ function isActiveEvent(event: TrackingEvent): boolean {
   return event.deletedAt == null;
 }
 
+// ============================================================================
+// Implicit Wake Window Calculation
+// ============================================================================
+
 /**
- * Computes aggregated statistics for a single local calendar day (`dateKey`) in `timeZone`.
+ * Maximum duration (in seconds) for a calculated wake window. Prevents
+ * multi-day logging gaps from producing bogus multi-day wake windows.
+ */
+export const MAX_WAKE_WINDOW_SECONDS = 24 * 3600;
+
+export interface WakeWindow {
+  id: string;
+  startedAt: string;
+  endedAt: string | null;
+  startMs: number;
+  endMs: number;
+  durationSeconds: number;
+  isOngoing: boolean;
+  precedingSleepId: string;
+  precedingSleepCategory: SleepCategory;
+  followingSleepId: string | null;
+  followingSleepCategory: SleepCategory | null;
+}
+
+/**
+ * Computes chronological wake windows from gaps between consecutive non-deleted
+ * sleep events. Overlapping or touching sleep spans are merged so they never
+ * produce zero or negative wake windows. When the latest sleep span has ended
+ * and `nowMs` is later (within `maxDurationSeconds`), an ongoing wake window
+ * is appended.
+ */
+export function computeWakeWindows(
+  events: readonly TrackingEvent[],
+  nowMs: number = Date.now(),
+  maxDurationSeconds: number = MAX_WAKE_WINDOW_SECONDS,
+): WakeWindow[] {
+  const sleeps = events
+    .filter((e): e is SleepEvent => isActiveEvent(e) && e.type === 'sleep')
+    .map((event) => ({
+      event,
+      startMs: Date.parse(event.startedAt),
+      endMs: effectiveEventEndMs(event, nowMs),
+      isOngoing: event.endedAt === null,
+    }))
+    .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+
+  if (sleeps.length === 0) {
+    return [];
+  }
+
+  interface MergedSleepSpan {
+    startMs: number;
+    endMs: number;
+    isOngoing: boolean;
+    firstSleep: SleepEvent;
+    lastSleep: SleepEvent;
+  }
+
+  const merged: MergedSleepSpan[] = [];
+  for (const s of sleeps) {
+    const prev = merged[merged.length - 1];
+    if (prev && s.startMs <= prev.endMs) {
+      if (s.endMs >= prev.endMs) {
+        prev.endMs = s.endMs;
+        prev.lastSleep = s.event;
+      }
+      prev.isOngoing = prev.isOngoing || s.isOngoing;
+    } else {
+      merged.push({
+        startMs: s.startMs,
+        endMs: s.endMs,
+        isOngoing: s.isOngoing,
+        firstSleep: s.event,
+        lastSleep: s.event,
+      });
+    }
+  }
+
+  const wakeWindows: WakeWindow[] = [];
+  for (let i = 0; i < merged.length - 1; i++) {
+    const prevSpan = merged[i]!;
+    const nextSpan = merged[i + 1]!;
+    const startMs = prevSpan.endMs;
+    const endMs = nextSpan.startMs;
+    const durationSeconds = (endMs - startMs) / 1000;
+    if (durationSeconds > 0 && durationSeconds <= maxDurationSeconds) {
+      wakeWindows.push({
+        id: `wake:${prevSpan.lastSleep.id}:${nextSpan.firstSleep.id}`,
+        startedAt: new Date(startMs).toISOString(),
+        endedAt: new Date(endMs).toISOString(),
+        startMs,
+        endMs,
+        durationSeconds,
+        isOngoing: false,
+        precedingSleepId: prevSpan.lastSleep.id,
+        precedingSleepCategory: prevSpan.lastSleep.payload.category,
+        followingSleepId: nextSpan.firstSleep.id,
+        followingSleepCategory: nextSpan.firstSleep.payload.category,
+      });
+    }
+  }
+
+  const last = merged[merged.length - 1]!;
+  if (!last.isOngoing && nowMs > last.endMs) {
+    const durationSeconds = (nowMs - last.endMs) / 1000;
+    if (durationSeconds > 0 && durationSeconds <= maxDurationSeconds) {
+      wakeWindows.push({
+        id: `wake:${last.lastSleep.id}:ongoing`,
+        startedAt: new Date(last.endMs).toISOString(),
+        endedAt: null,
+        startMs: last.endMs,
+        endMs: nowMs,
+        durationSeconds,
+        isOngoing: true,
+        precedingSleepId: last.lastSleep.id,
+        precedingSleepCategory: last.lastSleep.payload.category,
+        followingSleepId: null,
+        followingSleepCategory: null,
+      });
+    }
+  }
+
+  return wakeWindows;
+}
+
+/**
+ * Computes aggregated statistics for an arbitrary UTC epoch window
+ * `[windowStartMs, windowEndMs)` (e.g. a local calendar day, an overnight
+ * "Last Night" window, or a rolling 24-hour window).
  * - Soft-deleted events (`deletedAt != null`) are excluded.
  * - Ongoing timers (`endedAt === null`) are clamped to `nowMs`.
- * - Sleep, bottle durations, and breast-feed segments are split across local midnight boundaries.
+ * - Timed durations (sleep, bottle, breast segments, pumping, tummy time, reading,
+ *   and wake window awake time) are clipped to `[windowStartMs, windowEndMs)`.
+ * - Event counts and wake window count/avg/longest are attributed to windows
+ *   where the event or wake window starts inside `[windowStartMs, windowEndMs)`.
  */
-export function computeDailyStats(
+export function computeWindowStats(
   events: readonly TrackingEvent[],
+  windowStartMs: number,
+  windowEndMs: number,
   dateKey: string,
-  timeZone: string,
+  _timeZone: string,
   nowMs: number = Date.now(),
 ): DailyStats {
   const stats = createEmptyDailyStats(dateKey);
-  const { startMs: dayStartMs, endMs: dayEndMs } = localDayBounds(
-    dateKey,
-    timeZone,
-  );
 
   // Sort chronologically so lastBreastSide reflects the latest event/segment
   const activeEvents = events
@@ -370,12 +549,11 @@ export function computeDailyStats(
   for (const event of activeEvents) {
     const startMs = Date.parse(event.startedAt);
     const endMs = effectiveEventEndMs(event, nowMs);
-    const startDateKey = toLocalDateKey(startMs, timeZone);
-    const startsOnDay = startDateKey === dateKey;
+    const startsInWindow = startMs >= windowStartMs && startMs < windowEndMs;
 
     switch (event.type) {
       case 'sleep': {
-        const secs = overlapSeconds(startMs, endMs, dayStartMs, dayEndMs);
+        const secs = overlapSeconds(startMs, endMs, windowStartMs, windowEndMs);
         if (secs > 0) {
           stats.totalSleepSeconds += secs;
           if (event.payload.category === 'nap') {
@@ -384,7 +562,7 @@ export function computeDailyStats(
             stats.nightSleepSeconds += secs;
           }
         }
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.sleepSessionCount += 1;
           if (event.payload.category === 'nap') {
             stats.napCount += 1;
@@ -413,7 +591,12 @@ export function computeDailyStats(
               segEndMs = Math.max(segStartMs, nowMs);
             }
 
-            const secs = overlapSeconds(segStartMs, segEndMs, dayStartMs, dayEndMs);
+            const secs = overlapSeconds(
+              segStartMs,
+              segEndMs,
+              windowStartMs,
+              windowEndMs,
+            );
             if (secs > 0) {
               if (seg.side === 'left') {
                 stats.breastLeftSeconds += secs;
@@ -422,16 +605,16 @@ export function computeDailyStats(
               }
             }
 
-            // Track last breast side if segment starts or overlaps this day
+            // Track last breast side if segment starts or overlaps this window
             if (
               secs > 0 ||
-              toLocalDateKey(segStartMs, timeZone) === dateKey
+              (segStartMs >= windowStartMs && segStartMs < windowEndMs)
             ) {
               stats.lastBreastSide = seg.side;
             }
           }
-        } else if (startsOnDay) {
-          // Fallback when segments is empty: attribute totals to startedAt day
+        } else if (startsInWindow) {
+          // Fallback when segments is empty: attribute totals to startedAt window
           stats.breastLeftSeconds += totalLeftSeconds;
           stats.breastRightSeconds += totalRightSeconds;
           if (totalRightSeconds > 0 && totalLeftSeconds === 0) {
@@ -441,18 +624,18 @@ export function computeDailyStats(
           }
         }
 
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.breastFeedCount += 1;
         }
         break;
       }
 
       case 'bottle_feed': {
-        const secs = overlapSeconds(startMs, endMs, dayStartMs, dayEndMs);
+        const secs = overlapSeconds(startMs, endMs, windowStartMs, windowEndMs);
         if (secs > 0) {
           stats.bottleTotalSeconds += secs;
         }
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.bottleFeedCount += 1;
           const ml = event.payload.volumeMl ?? 0;
           stats.bottleTotalMl += ml;
@@ -465,7 +648,7 @@ export function computeDailyStats(
       }
 
       case 'diaper': {
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.diaperEventCount += 1;
           const { kind, hasRash } = event.payload;
           if (kind === 'wet') {
@@ -485,7 +668,7 @@ export function computeDailyStats(
       }
 
       case 'spit_up': {
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.spitUpCount += 1;
           const sev = event.payload.severity ?? 'unspecified';
           stats.spitUpBySeverity[sev] += 1;
@@ -499,7 +682,7 @@ export function computeDailyStats(
       }
 
       case 'vitamin': {
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.vitaminCount += 1;
           stats.vitaminGiven = true;
         }
@@ -507,11 +690,11 @@ export function computeDailyStats(
       }
 
       case 'pumping': {
-        const secs = overlapSeconds(startMs, endMs, dayStartMs, dayEndMs);
+        const secs = overlapSeconds(startMs, endMs, windowStartMs, windowEndMs);
         if (secs > 0) {
           stats.pumpingTotalSeconds += secs;
         }
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.pumpingCount += 1;
           stats.pumpingTotalMl += event.payload.volumeMl ?? 0;
         }
@@ -519,22 +702,22 @@ export function computeDailyStats(
       }
 
       case 'tummy_time': {
-        const secs = overlapSeconds(startMs, endMs, dayStartMs, dayEndMs);
+        const secs = overlapSeconds(startMs, endMs, windowStartMs, windowEndMs);
         if (secs > 0) {
           stats.tummyTimeTotalSeconds += secs;
         }
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.tummyTimeCount += 1;
         }
         break;
       }
 
       case 'reading': {
-        const secs = overlapSeconds(startMs, endMs, dayStartMs, dayEndMs);
+        const secs = overlapSeconds(startMs, endMs, windowStartMs, windowEndMs);
         if (secs > 0) {
           stats.readingTotalSeconds += secs;
         }
-        if (startsOnDay) {
+        if (startsInWindow) {
           stats.readingCount += 1;
         }
         break;
@@ -542,10 +725,56 @@ export function computeDailyStats(
     }
   }
 
+  let startedWakeDurationSum = 0;
+  for (const ww of computeWakeWindows(activeEvents, nowMs)) {
+    const secs = overlapSeconds(ww.startMs, ww.endMs, windowStartMs, windowEndMs);
+    if (secs > 0) {
+      stats.totalWakeWindowSeconds += secs;
+    }
+    if (ww.startMs >= windowStartMs && ww.startMs < windowEndMs) {
+      stats.wakeWindowCount += 1;
+      startedWakeDurationSum += ww.durationSeconds;
+      if (ww.durationSeconds > stats.longestWakeWindowSeconds) {
+        stats.longestWakeWindowSeconds = ww.durationSeconds;
+      }
+    }
+  }
+  stats.avgWakeWindowSeconds =
+    stats.wakeWindowCount > 0
+      ? startedWakeDurationSum / stats.wakeWindowCount
+      : 0;
+
   stats.breastTotalSeconds = stats.breastLeftSeconds + stats.breastRightSeconds;
   stats.totalFeedCount = stats.breastFeedCount + stats.bottleFeedCount;
 
   return stats;
+}
+
+/**
+ * Computes aggregated statistics for a single local calendar day (`dateKey`) in `timeZone`.
+ * - Soft-deleted events (`deletedAt != null`) are excluded.
+ * - Ongoing timers (`endedAt === null`) are clamped to `nowMs`.
+ * - Sleep, bottle durations, breast-feed segments, and wake window awake time are
+ *   split across local midnight boundaries.
+ */
+export function computeDailyStats(
+  events: readonly TrackingEvent[],
+  dateKey: string,
+  timeZone: string,
+  nowMs: number = Date.now(),
+): DailyStats {
+  const { startMs: dayStartMs, endMs: dayEndMs } = localDayBounds(
+    dateKey,
+    timeZone,
+  );
+  return computeWindowStats(
+    events,
+    dayStartMs,
+    dayEndMs,
+    dateKey,
+    timeZone,
+    nowMs,
+  );
 }
 
 /**
@@ -600,6 +829,12 @@ export interface PeriodMetrics {
   tummyTimeTotalSeconds: number;
   readingCount: number;
   readingTotalSeconds: number;
+  wakeWindowCount: number;
+  totalWakeWindowSeconds: number;
+  /** Weighted mean duration per wake window (NOT divided by number of days). */
+  avgWakeWindowSeconds: number;
+  /** In `totals`: maximum single wake window across the period. In `averagesPerDay`: mean daily longest across days with wake windows. */
+  longestWakeWindowSeconds: number;
 }
 
 export interface PeriodAverages {
@@ -636,17 +871,32 @@ function createEmptyMetrics(): PeriodMetrics {
     tummyTimeTotalSeconds: 0,
     readingCount: 0,
     readingTotalSeconds: 0,
+    wakeWindowCount: 0,
+    totalWakeWindowSeconds: 0,
+    avgWakeWindowSeconds: 0,
+    longestWakeWindowSeconds: 0,
   };
 }
 
 /**
  * Computes totals and per-day averages across a list of `DailyStats` (e.g. 7, 14, or 30 days).
+ * For wake windows:
+ * - `averagesPerDay.wakeWindowCount` is mean wakings per day.
+ * - `averagesPerDay.totalWakeWindowSeconds` is mean awake seconds per day.
+ * - `totals.avgWakeWindowSeconds` and `averagesPerDay.avgWakeWindowSeconds` are
+ *   the true weighted mean duration per wake window across the entire period.
+ * - `totals.longestWakeWindowSeconds` is the period maximum single wake window.
+ * - `averagesPerDay.longestWakeWindowSeconds` is the mean of daily longest wake
+ *   windows across days that have at least one wake window.
  */
 export function computePeriodAverages(
   dailyStats: readonly DailyStats[],
 ): PeriodAverages {
   const days = dailyStats.length;
   const totals = createEmptyMetrics();
+  let weightedWakeDurationSum = 0;
+  let daysWithWakeWindows = 0;
+  let sumDailyLongestWake = 0;
 
   for (const day of dailyStats) {
     totals.totalSleepSeconds += day.totalSleepSeconds;
@@ -677,7 +927,22 @@ export function computePeriodAverages(
     totals.tummyTimeTotalSeconds += day.tummyTimeTotalSeconds;
     totals.readingCount += day.readingCount;
     totals.readingTotalSeconds += day.readingTotalSeconds;
+    totals.wakeWindowCount += day.wakeWindowCount;
+    totals.totalWakeWindowSeconds += day.totalWakeWindowSeconds;
+    weightedWakeDurationSum += day.avgWakeWindowSeconds * day.wakeWindowCount;
+    if (day.longestWakeWindowSeconds > totals.longestWakeWindowSeconds) {
+      totals.longestWakeWindowSeconds = day.longestWakeWindowSeconds;
+    }
+    if (day.wakeWindowCount > 0) {
+      daysWithWakeWindows += 1;
+      sumDailyLongestWake += day.longestWakeWindowSeconds;
+    }
   }
+
+  totals.avgWakeWindowSeconds =
+    totals.wakeWindowCount > 0
+      ? weightedWakeDurationSum / totals.wakeWindowCount
+      : 0;
 
   const divisor = days > 0 ? days : 1;
   const averagesPerDay: PeriodMetrics = {
@@ -707,6 +972,11 @@ export function computePeriodAverages(
     tummyTimeTotalSeconds: totals.tummyTimeTotalSeconds / divisor,
     readingCount: totals.readingCount / divisor,
     readingTotalSeconds: totals.readingTotalSeconds / divisor,
+    wakeWindowCount: totals.wakeWindowCount / divisor,
+    totalWakeWindowSeconds: totals.totalWakeWindowSeconds / divisor,
+    avgWakeWindowSeconds: totals.avgWakeWindowSeconds,
+    longestWakeWindowSeconds:
+      daysWithWakeWindows > 0 ? sumDailyLongestWake / daysWithWakeWindows : 0,
   };
 
   return { days, totals, averagesPerDay };
@@ -972,6 +1242,31 @@ export function computeLastActivitySummary(
 }
 
 /**
+ * Returns all non-deleted events that start on or overlap `[windowStartMs, windowEndMs)`,
+ * sorted chronologically by `startedAt` ascending.
+ * Point (0-duration) events match when `startMs >= windowStartMs && startMs < windowEndMs`.
+ */
+export function getEventsForTimeWindow(
+  events: readonly TrackingEvent[],
+  windowStartMs: number,
+  windowEndMs: number,
+  nowMs: number = Date.now(),
+): TrackingEvent[] {
+  return events
+    .filter((event) => {
+      if (!isActiveEvent(event)) return false;
+      const startMs = Date.parse(event.startedAt);
+      const endMs = effectiveEventEndMs(event, nowMs);
+      if (endMs <= startMs) {
+        return startMs >= windowStartMs && startMs < windowEndMs;
+      }
+      return endMs > windowStartMs && startMs < windowEndMs;
+    })
+    .slice()
+    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+}
+
+/**
  * Returns all non-deleted events that start on or overlap the local day `dateKey`
  * in `timeZone`, sorted chronologically by `startedAt` ascending.
  */
@@ -985,17 +1280,22 @@ export function getEventsForLocalDay(
     dateKey,
     timeZone,
   );
+  return getEventsForTimeWindow(events, dayStartMs, dayEndMs, nowMs);
+}
 
-  return events
-    .filter((event) => {
-      if (!isActiveEvent(event)) return false;
-      const startMs = Date.parse(event.startedAt);
-      if (toLocalDateKey(startMs, timeZone) === dateKey) return true;
-      const endMs = effectiveEventEndMs(event, nowMs);
-      return endMs > dayStartMs && startMs < dayEndMs;
-    })
-    .slice()
-    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+/**
+ * Computes wake windows across the full `events` list (never pre-filtered) and
+ * returns those overlapping `[windowStartMs, windowEndMs)` sorted chronologically.
+ */
+export function getWakeWindowsForWindow(
+  events: readonly TrackingEvent[],
+  windowStartMs: number,
+  windowEndMs: number,
+  nowMs: number = Date.now(),
+): WakeWindow[] {
+  return computeWakeWindows(events, nowMs).filter(
+    (ww) => ww.endMs > windowStartMs && ww.startMs < windowEndMs,
+  );
 }
 
 // ============================================================================

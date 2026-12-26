@@ -337,8 +337,8 @@ describe('JSON & pediatrician summary exporters', () => {
     const dailyCsv = exportDailyStatsToCsv(dailyStats, true);
     expect(dailyCsv).toContain('vitaminGiven');
     expect(dailyCsv).toContain('2026-06-01,');
-    expect(dailyCsv.split('\r\n')[1]!.endsWith(',true,0,0.0,0,0,0.0,0,0.0')).toBe(true);
-    expect(dailyCsv.split('\r\n')[2]!.endsWith(',false,0,0.0,0,0,0.0,0,0.0')).toBe(true);
+    expect(dailyCsv.split('\r\n')[1]!.endsWith(',true,0,0.0,0,0,0.0,0,0.0,0,0.0,0.0,0.0')).toBe(true);
+    expect(dailyCsv.split('\r\n')[2]!.endsWith(',false,0,0.0,0,0,0.0,0,0.0,0,0.0,0.0,0.0')).toBe(true);
 
     const summary = generatePediatricianSummary({
       baby,
@@ -445,9 +445,9 @@ describe('JSON & pediatrician summary exporters', () => {
     );
     const dailyCsv = exportDailyStatsToCsv(dailyStats, true);
     expect(dailyCsv.split('\r\n')[0]).toContain(
-      'pumpingSessions,pumpingMinutes,pumpingTotalMl,tummyTimeSessions,tummyTimeMinutes,readingSessions,readingMinutes',
+      'pumpingSessions,pumpingMinutes,pumpingTotalMl,tummyTimeSessions,tummyTimeMinutes,readingSessions,readingMinutes,wakeWindows,totalWakeMinutes,avgWakeWindowMinutes,longestWakeWindowMinutes',
     );
-    expect(dailyCsv.split('\r\n')[1]!.endsWith(',2,35.0,130,1,6.0,1,12.0')).toBe(true);
+    expect(dailyCsv.split('\r\n')[1]!.endsWith(',2,35.0,130,1,6.0,1,12.0,0,0.0,0.0,0.0')).toBe(true);
 
     const md = generatePediatricianSummary({
       baby,
@@ -546,6 +546,96 @@ describe('JSON & pediatrician summary exporters', () => {
     });
     expect(summary).not.toContain('Pumping');
     expect(summary).not.toContain('Secret pumping note');
+  });
+
+  it('exports wake window metrics in daily stats CSV, pediatrician summary, and JSON backup without pumping leaks', () => {
+    const sleep1: TrackingEvent = {
+      id: '00000000-0000-4000-8000-000000000051',
+      babyId: BABY_ID,
+      type: 'sleep',
+      startedAt: '2026-06-01T08:00:00.000Z',
+      endedAt: '2026-06-01T09:00:00.000Z',
+      notes: null,
+      loggedByUserId: USER_ID,
+      loggedByName: 'Alex',
+      updatedByUserId: USER_ID,
+      createdAt: '2026-06-01T08:00:00.000Z',
+      updatedAt: '2026-06-01T09:00:00.000Z',
+      deletedAt: null,
+      serverSeq: 51,
+      payload: { category: 'night' },
+    };
+    const sleep2: TrackingEvent = {
+      id: '00000000-0000-4000-8000-000000000052',
+      babyId: BABY_ID,
+      type: 'sleep',
+      startedAt: '2026-06-01T10:30:00.000Z', // 90m wake window
+      endedAt: '2026-06-01T11:30:00.000Z',
+      notes: null,
+      loggedByUserId: USER_ID,
+      loggedByName: 'Alex',
+      updatedByUserId: USER_ID,
+      createdAt: '2026-06-01T10:30:00.000Z',
+      updatedAt: '2026-06-01T11:30:00.000Z',
+      deletedAt: null,
+      serverSeq: 52,
+      payload: { category: 'nap' },
+    };
+    const sleep3: TrackingEvent = {
+      id: '00000000-0000-4000-8000-000000000053',
+      babyId: BABY_ID,
+      type: 'sleep',
+      startedAt: '2026-06-01T13:30:00.000Z', // 120m wake window
+      endedAt: '2026-06-01T14:30:00.000Z',
+      notes: null,
+      loggedByUserId: USER_ID,
+      loggedByName: 'Alex',
+      updatedByUserId: USER_ID,
+      createdAt: '2026-06-01T13:30:00.000Z',
+      updatedAt: '2026-06-01T14:30:00.000Z',
+      deletedAt: null,
+      serverSeq: 53,
+      payload: { category: 'nap' },
+    };
+
+    const nowMs = Date.parse('2026-06-01T14:30:00.000Z');
+    const dailyStats = computeDateRangeStats(
+      [sleep1, sleep2, sleep3],
+      '2026-06-01',
+      '2026-06-01',
+      'UTC',
+      nowMs,
+    );
+    const csv = exportDailyStatsToCsv(dailyStats, { includePumping: false });
+    const rows = csv.split('\r\n');
+    expect(rows[0]!.endsWith('wakeWindows,totalWakeMinutes,avgWakeWindowMinutes,longestWakeWindowMinutes')).toBe(true);
+    expect(rows[1]!.endsWith(',2,210.0,105.0,120.0')).toBe(true);
+
+    const summary = generatePediatricianSummary({
+      baby,
+      events: [sleep1, sleep2, sleep3],
+      startDateKey: '2026-06-01',
+      endDateKey: '2026-06-01',
+      timeZone: 'UTC',
+      nowMs,
+      includePumping: false,
+    });
+    expect(summary).toContain('Wake Windows: 2 wakings (2.0/day avg; avg 1h 45m, longest 2h 0m)');
+    expect(summary).toContain('Wake Windows 2 (avg 1h 45m, longest 2h 0m)');
+
+    const jsonExport = exportBabyDataToJson({
+      baby,
+      events: [sleep1, sleep2, sleep3],
+      startDateKey: '2026-06-01',
+      endDateKey: '2026-06-01',
+      timeZone: 'UTC',
+      nowMs,
+      includePumping: false,
+    });
+    expect(/pump/i.test(JSON.stringify(jsonExport))).toBe(false);
+    expect(jsonExport.dailyStats[0]!.wakeWindowCount).toBe(2);
+    expect(jsonExport.summary.totals.longestWakeWindowSeconds).toBe(7200);
+    expect(jsonExport.summary.averagesPerDay.avgWakeWindowSeconds).toBe(6300);
   });
 });
 
